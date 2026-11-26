@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Build a `Vlad` using an Ed25519 ephemeral key pair.
 //!
-//! This example generates a random Ed25519 multikey, creates a minimal WASM
-//! first-lock script, builds a Vlad, and verifies it.
+//! This example generates a random Ed25519 multikey, frames a minimal
+//! verifier multiproof container, builds a Vlad, and verifies it.
 
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey};
@@ -17,24 +17,26 @@ fn main() {
         .try_build()
         .unwrap();
 
-    // 2. Create a minimal WASM first-lock script (magic + component version).
-    //    A real script would embed public keys and validation logic.
-    let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+    // 2. Frame a minimal verifier multiproof container. A real container is
+    //    produced by the log's policy path; the framed payload here stands in
+    //    for the encoded verifier program the executor consumes.
+    let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
 
-    // 3. Build the Vlad: sign the WASM with the ephemeral key (combined=true).
+    // 3. Build the Vlad: sign the container with the ephemeral key
+    //    (combined=true).
     let vlad: Vlad = Builder::default()
         .with_signing_key(&mk)
-        .with_message(&wasm)
+        .with_message(&container)
         .try_build()
         .unwrap();
 
-    // 4. Validate the Vlad structure: combined signature + WASM magic.
+    // 4. Validate the Vlad structure: combined signature + container form.
     vlad.validate().unwrap();
 
-    // 5. Extract the WASM first-lock script.
-    assert_eq!(vlad.wasm(), &wasm[..]);
+    // 5. Extract the verifier multiproof container.
+    assert_eq!(vlad.message(), &container[..]);
 
-    // 6. Verify the signature over the WASM against the signing key.
+    // 6. Verify the signature over the container against the signing key.
     vlad.verify(&mk).unwrap();
 
     // 7. Round-trip through bytes.
@@ -45,6 +47,6 @@ fn main() {
 
     println!("Ed25519 Vlad built and verified successfully");
     println!("  codec:       {:?}", vlad.codec());
-    println!("  wasm bytes:  {}", vlad.wasm().len());
+    println!("  container bytes:  {}", vlad.message().len());
     println!("  total bytes: {}", bytes.len());
 }

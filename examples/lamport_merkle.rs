@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Build a `Vlad` using a merkle-tree Lamport post-quantum ephemeral key pair.
 //!
-//! A Vlad is created by signing the WASM first-lock script with an ephemeral
+//! A Vlad is created by signing a verifier multiproof container with an
+//! ephemeral
 //! key pair. In a real deployment the same ephemeral key is later used to sign
 //! the first provenance-log entry, so the key must be usable for at least two
 //! signatures. Merkle-tree Lamport (`lamport-merkle-blake3-256`) is a stateful
@@ -32,26 +33,27 @@ fn main() {
             .try_build()
             .unwrap();
 
-    // 2. Create a minimal WASM first-lock script (magic + component version).
-    //    A real script would embed public keys and validation logic.
-    let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+    // 2. Frame a minimal verifier multiproof container. A real container is
+    //    produced by the log's policy path; the framed payload here stands in
+    //    for the encoded verifier program the executor consumes.
+    let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
 
-    // 3. Build the Vlad: sign the WASM with the ephemeral merkle key
+    // 3. Build the Vlad: sign the container with the ephemeral merkle key
     //    (combined=true) and capture the advanced key state.
     let (vlad, advanced): (Vlad, Multikey) = Builder::default()
         .with_signing_key(&mk)
-        .with_message(&wasm)
+        .with_message(&container)
         .try_build_advance()
         .unwrap();
 
-    // 4. Validate the Vlad structure: combined signature + WASM magic.
+    // 4. Validate the Vlad structure: combined signature + container form.
     vlad.validate().unwrap();
 
-    // 5. Extract the WASM first-lock script.
-    assert_eq!(vlad.wasm(), &wasm[..]);
+    // 5. Extract the verifier multiproof container.
+    assert_eq!(vlad.message(), &container[..]);
 
-    // 6. Verify the signature over the WASM. Both the original key and the
-    //    advanced key work (the merkle root does not change on advance).
+    // 6. Verify the signature over the container. Both the original key and
+    //    the advanced key work (the merkle root does not change on advance).
     vlad.verify(&mk).unwrap();
     vlad.verify(&advanced).unwrap();
 
@@ -72,7 +74,7 @@ fn main() {
 
     println!("merkle-Lamport (blake3-256, depth 1) Vlad built and verified successfully");
     println!("  codec:        {:?}", vlad.codec());
-    println!("  wasm bytes:   {}", vlad.wasm().len());
+    println!("  container bytes: {}", vlad.message().len());
     println!("  total bytes:  {}", bytes.len());
     println!("  leaves left:  {}", mv.remaining_signatures().unwrap());
 }

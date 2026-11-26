@@ -6,18 +6,98 @@ use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder};
 use multi_sig::Multisig;
 use multi_trait::{EncodeInto, EncodeIntoBuffer, Null, TryDecodeFrom};
-use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo};
+use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varbytes, Varuint};
 
 /// the Vlad multicodec sigil
 pub const SIGIL: Codec = Codec::Vlad;
 
-/// WASM binary magic bytes: \0asm
-const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
+/// the multicodec sigil of the multiproof container the VLAD message carries
+///
+/// A VLAD message is a verifier multiproof container: it opens with the
+/// `multiproof-evidence` sigil, carries the container version tag and the
+/// verifier role behind it, and frames the encoded verifier program the
+/// provenance-log executor consumes as its family payload.
+pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 
-/// WASM version byte of a binary WASM component, following the \0asm magic.
-/// The version byte identifies the component script form, the only script
-/// form of a first-lock message.
-const COMPONENT_VERSION_BYTE: u8 = 0x0d;
+/// the container version tag a VLAD message carries
+///
+/// The layout tag the multiproof container redesign assigned to its
+/// container form. The version is not a codec row: it is the internal layout
+/// tag the header carries behind the container sigil, and a message whose
+/// version field carries another value rejects at the container-form check.
+pub const CONTAINER_VERSION: u64 = 64;
+
+/// the verifier role wire id a VLAD message carries
+///
+/// The container header names the side the container is for, and a VLAD
+/// carries the verifier side: the role whose family payload holds the
+/// challenge program the executor runs. The verifier role id is `0`; the
+/// prover role id `1` rejects at the container-form check.
+pub const VERIFIER_ROLE: u64 = 0;
+
+/// the canonical wire bytes of a minimal verifier multiproof container
+///
+/// The framing helper for the message a VLAD carries. It writes the header
+/// the container-form check reads — the multiproof-evidence sigil
+/// ([`CONTAINER_SIGIL`]), the container version tag ([`CONTAINER_VERSION`]),
+/// and the verifier role id ([`VERIFIER_ROLE`]) — followed by the
+/// signed-challenge family id `0`, the log-event-authorization purpose id
+/// `0`, an empty comment varbytes, a zero attribute count, and `payload` as
+/// the framed family payload varbytes. That is the canonical encoding of the
+/// container default value with `payload` set.
+///
+/// The form check reads only the first three header fields, so the family,
+/// purpose, comment, attribute table, and payload stay the business of
+/// whoever produces the container: a producer that writes other ids or other
+/// attributes frames a message this crate accepts the same way. The payload
+/// is the encoded verifier program the provenance-log executor consumes,
+/// as the container redesign assigns it.
+#[must_use]
+pub fn verifier_container(payload: &[u8]) -> Vec<u8> {
+    let mut container = Vec::from(CONTAINER_SIGIL);
+    // the container version tag and the verifier role id
+    container.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
+    container.extend_from_slice(&Vec::from(Varuint(VERIFIER_ROLE)));
+    // the family id, the purpose id, the empty comment varbytes, and the
+    // zero attribute count
+    container.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    // the framed family payload
+    container.extend_from_slice(&Vec::from(Varbytes::new(payload.to_vec())));
+    container
+}
+
+/// the container-form check the parse and builder paths share: a first-lock
+/// message is a verifier multiproof container
+///
+/// The check reads the header prefix and rejects everything else
+/// fail-closed. The first varuint decodes to the multiproof-evidence sigil,
+/// the second varuint is the container version tag `64`, and the third
+/// varuint is the verifier role id `0`. Nothing deeper: the family, the
+/// purpose, the comment, the attribute table, and the framed payload are
+/// the container producer's and the executor's business.
+///
+/// A message that decodes none of the three prefix varuints, or that
+/// carries any other value in a checked field, reports
+/// [`VladError::ContainerForm`].
+fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
+    // the leading varuint names the container sigil
+    let (sigil, ptr) = Codec::try_decode_from(msg).map_err(|_| VladError::ContainerForm)?;
+    if sigil != CONTAINER_SIGIL {
+        return Err(VladError::ContainerForm);
+    }
+    // the second varuint is the container version tag
+    let (version, ptr) =
+        Varuint::<u64>::try_decode_from(ptr).map_err(|_| VladError::ContainerForm)?;
+    if version.to_inner() != CONTAINER_VERSION {
+        return Err(VladError::ContainerForm);
+    }
+    // the third varuint is the verifier role id
+    let (role, _) = Varuint::<u64>::try_decode_from(ptr).map_err(|_| VladError::ContainerForm)?;
+    if role.to_inner() != VERIFIER_ROLE {
+        return Err(VladError::ContainerForm);
+    }
+    Ok(())
+}
 
 /// a multibase encoded Vlad that can decode from any number of encoding but always encodes to
 /// Vlad's preferred `Base32Lower` multibase encoding (i.e. liberal in what we except, strict in what
@@ -25,8 +105,17 @@ const COMPONENT_VERSION_BYTE: u8 = 0x0d;
 pub type EncodedVlad = BaseEncoded<Vlad, DetectedEncoder>;
 
 /// A verifiable long-lived address (VLAD) is a newtype over a combined Multisig whose message
-/// contains the binary WASM of a first-lock script and whose signature is over that script signed
+/// contains a verifier multiproof container and whose signature is over that container signed
 /// by an ephemeral key pair.
+///
+/// The message is the container the container redesign defines: it opens with
+/// the `multiproof-evidence` sigil ([`CONTAINER_SIGIL`]), carries the
+/// container version tag ([`CONTAINER_VERSION`]) and the verifier role id
+/// ([`VERIFIER_ROLE`]) in its header, and frames the encoded verifier program
+/// the provenance-log executor consumes as its family payload. The form
+/// check reads the three header fields only; the family, the purpose, the
+/// comment, the attribute table, and the payload are the business of
+/// whoever produces the container and of the executor that runs it.
 ///
 /// The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are
 /// chosen because they are random and unique enough to be useful identifiers and are also a
@@ -45,10 +134,10 @@ pub struct Vlad(pub(crate) Multisig);
 impl Vlad {
     /// Construct a `Vlad` from a combined `Multisig`.
     ///
-    /// The `Multisig` message must hold the WASM first-lock script bytecode and
-    /// the signature must be over that bytecode. Call [`Vlad::validate`] after
-    /// construction to enforce the combined-signature and WASM
-    /// component-form invariants.
+    /// The `Multisig` message must hold the verifier multiproof container
+    /// and the signature must be over that container. Call
+    /// [`Vlad::validate`] after construction to enforce the
+    /// combined-signature and container-form invariants.
     ///
     /// This constructor is intended for callers that build a `Multisig`
     /// directly (e.g. via a signing view) rather than through the
@@ -59,17 +148,19 @@ impl Vlad {
     }
 
     /// Validate that the inner Multisig is a combined signature with a valid
-    /// WASM component-form message.
+    /// verifier multiproof container form message.
     ///
     /// Null Vlads are exempt from validation (sentinel value).
     ///
     /// # Errors
     ///
     /// Returns [`VladError::NotCombined`] if the inner Multisig has an empty
-    /// message (detached signature). Returns [`VladError::InvalidWasm`] if the
-    /// message does not begin with the `\0asm` WASM magic bytes. Returns
-    /// [`VladError::ScriptForm`] if the message is not the component form:
-    /// the version byte that follows the magic is not `0x0d`.
+    /// message (detached signature). Returns [`VladError::ContainerForm`] if
+    /// the message is not the verifier multiproof container form: the form
+    /// check rejects every message whose leading varuint is not the
+    /// multiproof-evidence sigil, whose second varuint is not the container
+    /// version tag `64`, and whose third varuint is not the verifier role id
+    /// `0`.
     pub fn validate(&self) -> Result<(), Error> {
         // null Multisig is a valid sentinel value
         if self.0.is_null() {
@@ -78,16 +169,16 @@ impl Vlad {
         if self.0.message.is_empty() {
             return Err(VladError::NotCombined.into());
         }
-        // validate the message is the WASM component form
-        check_component_form(&self.0.message)?;
+        // validate the message is the verifier multiproof container form
+        check_container_form(&self.0.message)?;
         Ok(())
     }
 
     /// Verify a Vlad whose inner Multisig is a combined signature over the
-    /// WASM first-lock script.
+    /// verifier multiproof container message.
     ///
     /// This checks that the signature in the inner Multisig is a valid
-    /// signature over the WASM bytecode (the `message` field) made by the
+    /// signature over the container bytes (the `message` field) made by the
     /// given signing key. This proves the VLAD was created by someone who
     /// held the private half of `mk`.
     ///
@@ -111,29 +202,19 @@ impl Vlad {
         &self.0
     }
 
-    /// Get the WASM first-lock script bytecode.
+    /// Get the verifier multiproof container message.
     ///
-    /// This is the WASM that the plog uses as its `first_lock` script. The
-    /// plog `Log` builder calls `vlad.message()` to seed
-    /// `first_lock = Script::Bin(root_key, vlad.message())`.
+    /// This is the message the plog uses as its first lock. The plog `Log`
+    /// builder seeds the log's first lock from `vlad.message()`, and the
+    /// container's framed payload is the encoded verifier program the
+    /// provenance-log executor consumes.
     ///
     /// The returned slice is the `message` field of the inner combined
-    /// Multisig. It is the `\0asm` magic followed by the `0x0d` component
-    /// version byte for a non-null Vlad.
+    /// Multisig. For a non-null Vlad it is the verifier multiproof
+    /// container the form check passed.
     #[must_use]
     pub fn message(&self) -> &[u8] {
         &self.0.message
-    }
-
-    /// Get the WASM first-lock script bytecode.
-    ///
-    /// This is an alias for [`Vlad::message`] named for the plog use case.
-    /// The plog verification flow calls `vlad.wasm()` to extract the WASM
-    /// first-lock script and then runs it through the wacc VM to authorize
-    /// the genesis entry.
-    #[must_use]
-    pub fn wasm(&self) -> &[u8] {
-        self.message()
     }
 }
 
@@ -205,7 +286,7 @@ impl<'a> TryDecodeFrom<'a> for Vlad {
         // decode the multisig
         let (ms, ptr) = Multisig::try_decode_from(ptr)?;
         let vlad = Self(ms);
-        // validate combined + WASM message
+        // validate combined + container form
         vlad.validate()?;
         Ok((vlad, ptr))
     }
@@ -243,7 +324,7 @@ impl Builder {
         self
     }
 
-    /// set the message bytes (serialized first-lock script)
+    /// set the message bytes (the encoded verifier multiproof container)
     #[must_use]
     pub fn with_message(mut self, msg: &[u8]) -> Self {
         self.message = Some(msg.to_vec());
@@ -267,14 +348,15 @@ impl Builder {
 
     /// build the vlad
     ///
-    /// The message must carry the WASM component form: the `\0asm` magic
-    /// followed by the `0x0d` component version byte. Any other WASM form
-    /// rejects with [`VladError::ScriptForm`] before the message is signed.
+    /// The message must carry the verifier multiproof container form: the
+    /// container sigil, the container version tag, and the verifier role.
+    /// Any other message rejects with [`VladError::ContainerForm`] before
+    /// the message is signed.
     pub fn try_build(&self) -> Result<Vlad, Error> {
         let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
         let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        // validate the message is the WASM component form before signing
-        check_component_form(msg)?;
+        // validate the message is the verifier container form before signing
+        check_container_form(msg)?;
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
         let ms = sv.sign(msg, true, None)?;
@@ -294,8 +376,8 @@ impl Builder {
     pub fn try_build_advance(&self) -> Result<(Vlad, Multikey), Error> {
         let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
         let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        // validate the message is the WASM component form before signing
-        check_component_form(msg)?;
+        // validate the message is the verifier container form before signing
+        check_container_form(msg)?;
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
         let (ms, advanced) = sv.sign_advance(msg, true, None)?;
@@ -320,26 +402,27 @@ impl Builder {
     /// build the genesis Vlad of the log-foot genesis
     ///
     /// A log-foot genesis authorizes the log's first entry under the VLAD
-    /// first lock, and that first lock is the root key path's lock script of
-    /// the genesis install. The root lock script mandate requires the root
-    /// key path to carry exactly one multiproof verifier script, which is a
-    /// WASM component, so the genesis Vlad's message carries the component
-    /// form. The component-form rule of [`try_build`](Self::try_build)
-    /// rejects any other WASM form with [`VladError::ScriptForm`], and the
+    /// first lock, and that first lock is the root key path's lock verifier
+    /// container of the genesis install. The root lock mandate requires the
+    /// root key path to carry exactly one multiproof verifier container, so
+    /// the genesis Vlad's message carries the verifier container form. The
+    /// container-form rule of [`try_build`](Self::try_build)
+    /// rejects any other message with [`VladError::ContainerForm`], and the
     /// genesis duty checks the message before the signing state.
     ///
     /// The other genesis class is the fork-child genesis: the child log
-    /// forks under a new Vlad, and the parent governing script at the fork
-    /// point stays the child genesis's first lock, so the fork-child Vlad's
-    /// own message carries no root-pattern duty. The genesis classes keep
-    /// the key-publication evidence duty and install the multiproof-era
-    /// locks, including the root pattern, in their genesis entries' lock
-    /// lists.
+    /// forks under a new Vlad, and the parent governing verifier container
+    /// at the fork point stays the child genesis's first lock, so the
+    /// fork-child Vlad's own message carries no root-pattern duty. The
+    /// genesis classes keep the key-publication evidence duty and install
+    /// the container-era locks, including the root pattern, in their genesis
+    /// entries' lock lists.
     ///
     /// # Errors
     ///
-    /// Reports [`VladError::ScriptForm`] for a message that is not the WASM
-    /// component form, and the errors of [`try_build`](Self::try_build).
+    /// Reports [`VladError::ContainerForm`] for a message that is not the
+    /// verifier multiproof container form, and the errors of
+    /// [`try_build`](Self::try_build).
     pub fn try_build_genesis(&self) -> Result<Vlad, Error> {
         self.try_build_genesis_inner(Self::try_build)
     }
@@ -353,8 +436,8 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// Reports [`VladError::ScriptForm`] for a message that is not the WASM
-    /// component form, and the errors of
+    /// Reports [`VladError::ContainerForm`] for a message that is not the
+    /// verifier multiproof container form, and the errors of
     /// [`try_build_advance`](Self::try_build_advance).
     pub fn try_build_genesis_advance(&self) -> Result<(Vlad, Multikey), Error> {
         self.try_build_genesis_inner(Self::try_build_advance)
@@ -367,8 +450,8 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// Reports [`VladError::ScriptForm`] for a message that is not the WASM
-    /// component form, and the errors of
+    /// Reports [`VladError::ContainerForm`] for a message that is not the
+    /// verifier multiproof container form, and the errors of
     /// [`try_build_encoded`](Self::try_build_encoded).
     pub fn try_build_genesis_encoded(&self) -> Result<EncodedVlad, Error> {
         self.try_build_genesis_inner(Self::try_build_encoded)
@@ -381,8 +464,8 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// Reports [`VladError::ScriptForm`] for a message that is not the WASM
-    /// component form, and the errors of
+    /// Reports [`VladError::ContainerForm`] for a message that is not the
+    /// verifier multiproof container form, and the errors of
     /// [`try_build_advance_encoded`](Self::try_build_advance_encoded).
     pub fn try_build_genesis_advance_encoded(&self) -> Result<(EncodedVlad, Multikey), Error> {
         self.try_build_genesis_inner(Self::try_build_advance_encoded)
@@ -391,35 +474,19 @@ impl Builder {
     /// builds through `path` after the genesis first-lock duty passes
     ///
     /// The genesis duty is the root-pattern rule of the log-foot genesis:
-    /// the first lock is the root key path's lock script, so `self.message`
-    /// must carry the multiproof verifier component form. The duty checks
-    /// the message before it signs, and a missing message reports the same
-    /// [`VladError::MissingMessage`] the build path reports.
+    /// the first lock is the root key path's lock verifier container, so
+    /// `self.message` must carry the multiproof verifier container form. The
+    /// duty checks the message before it signs, and a missing message
+    /// reports the same [`VladError::MissingMessage`] the build path
+    /// reports.
     fn try_build_genesis_inner<T>(
         &self,
         path: impl FnOnce(&Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        check_component_form(msg)?;
+        check_container_form(msg)?;
         path(self)
     }
-}
-
-/// the WASM component-form check the builders share: a first-lock message is
-/// the \0asm magic followed by the `0x0d` component version byte
-///
-/// A message that is shorter than the magic, or that misses the magic,
-/// reports [`VladError::InvalidWasm`]. A message that passes the magic check
-/// but stops before the version byte, or that carries any other value there,
-/// rejects as not the component form: [`VladError::ScriptForm`].
-fn check_component_form(msg: &[u8]) -> Result<(), VladError> {
-    if msg.len() < 4 || msg[..4] != WASM_MAGIC {
-        return Err(VladError::InvalidWasm);
-    }
-    if msg.len() < 5 || msg[4] != COMPONENT_VERSION_BYTE {
-        return Err(VladError::ScriptForm);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -434,32 +501,80 @@ mod tests {
         EncodedMultikey::try_from(s).unwrap().to_inner()
     }
 
-    /// Helper: a minimal WASM component artifact (magic + component version)
-    fn test_component_message() -> Vec<u8> {
-        vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]
+    /// Helper: a verifier multiproof container message: the header the
+    /// container-form check reads, then a small framed payload
+    fn test_container_message() -> Vec<u8> {
+        verifier_container(&[0x0a, 0x0b, 0x0c])
     }
 
-    /// Helper: a WASM core module (magic + version 1), the rejected script
-    /// form
-    fn test_module_form_message() -> Vec<u8> {
-        vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+    /// Helper: the container header the form check reads: the
+    /// multiproof-evidence sigil, the container version tag, and the
+    /// verifier role
+    fn test_container_header() -> Vec<u8> {
+        let mut header = Vec::from(CONTAINER_SIGIL);
+        header.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
+        header.extend_from_slice(&Vec::from(Varuint(VERIFIER_ROLE)));
+        header
     }
 
-    /// Helper: a WASM binary whose version byte is not the component version
-    fn test_unknown_form_message() -> Vec<u8> {
-        vec![0x00, 0x61, 0x73, 0x6d, 0x02, 0x00, 0x00, 0x00]
+    /// Helper: a prover-role container message, the rejected role form. A
+    /// message whose third header varuint is the prover role id `1` is not
+    /// the verifier container form.
+    fn test_prover_form_message() -> Vec<u8> {
+        let mut msg = Vec::from(CONTAINER_SIGIL);
+        msg.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
+        msg.extend_from_slice(&Vec::from(Varuint(1u64)));
+        // family, purpose, comment, attribute count, payload
+        msg.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00]);
+        msg
     }
 
-    /// Helper: a WASM binary that stops after the \0asm magic, with no
-    /// version byte
-    fn test_magic_only_message() -> Vec<u8> {
-        WASM_MAGIC.to_vec()
+    /// Helper: a container message whose version tag is not the container
+    /// version
+    fn test_unknown_version_message() -> Vec<u8> {
+        let mut msg = Vec::from(CONTAINER_SIGIL);
+        msg.extend_from_slice(&Vec::from(Varuint(65u64)));
+        msg.extend_from_slice(&Vec::from(Varuint(VERIFIER_ROLE)));
+        // family, purpose, comment, attribute count, payload
+        msg.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00]);
+        msg
+    }
+
+    /// Helper: a message whose leading varuint is not the multiproof-evidence
+    /// sigil
+    fn test_wrong_sigil_message() -> Vec<u8> {
+        Vec::from(Codec::Vlad)
+    }
+
+    /// Helper: a message that stops after the sigil varuint, with no version
+    /// tag varuint behind it
+    fn test_sigil_only_message() -> Vec<u8> {
+        Vec::from(CONTAINER_SIGIL)
+    }
+
+    /// Helper: a leading varuint no codec names, so the container-form check
+    /// cannot read a sigil from it
+    fn test_unknown_leading_varuint() -> Vec<u8> {
+        vec![0xfau8, 0xf9, 0xf8, 0xf7, 0x00]
+    }
+
+    #[test]
+    fn test_verifier_container_frames_the_canonical_header() {
+        // the empty-payload container is the canonical encoding of the
+        // container default value: the eleven documented octets
+        let empty = verifier_container(&[]);
+        assert_eq!(
+            empty,
+            vec![0x81u8, 0x80, 0xc1, 0x06, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+        );
+        // the sigil, the version tag, and the role ride the header prefix
+        assert_eq!(&empty[..6], &test_container_header()[..6]);
     }
 
     #[test]
     fn test_default() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -473,7 +588,7 @@ mod tests {
     #[test]
     fn test_binary_roundtrip() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -488,7 +603,7 @@ mod tests {
     #[test]
     fn test_encoded_roundtrip() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -503,7 +618,7 @@ mod tests {
     #[test]
     fn test_encodings_roundtrip() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         // start at Identity so we skip it
         let itr: BaseIter = Base::Identity.into();
@@ -525,7 +640,7 @@ mod tests {
     #[test]
     fn test_signed_vlad() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -548,7 +663,7 @@ mod tests {
     #[test]
     fn test_verify_wrong_key() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -568,7 +683,7 @@ mod tests {
     #[test]
     fn test_message_accessor() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -582,7 +697,7 @@ mod tests {
     #[test]
     fn test_multisig_accessor() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -607,7 +722,7 @@ mod tests {
     #[test]
     fn test_equality() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad1 = Builder::default()
             .with_signing_key(&mk)
@@ -624,7 +739,7 @@ mod tests {
 
     #[test]
     fn test_missing_signing_key() {
-        let msg = test_component_message();
+        let msg = test_container_message();
         let result = Builder::default().with_message(&msg).try_build();
         assert!(result.is_err());
     }
@@ -637,9 +752,9 @@ mod tests {
     }
 
     #[test]
-    fn test_builder_rejects_non_wasm_message() {
+    fn test_builder_rejects_a_non_container_message() {
         let mk = test_signing_key();
-        let bad_msg = b"not a wasm module";
+        let bad_msg = b"not a multiproof container";
         let result = Builder::default()
             .with_signing_key(&mk)
             .with_message(bad_msg)
@@ -652,62 +767,104 @@ mod tests {
     #[test]
     fn test_builder_rejects_short_message() {
         let mk = test_signing_key();
-        let short_msg = &[0x00, 0x61, 0x73]; // only 3 bytes, needs 4 for magic
+        // only 3 bytes, not even a complete leading varuint
+        let short_msg = &[0x81, 0x80, 0xc1];
         let result = Builder::default()
             .with_signing_key(&mk)
             .with_message(short_msg)
             .try_build();
-        assert!(result.is_err());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_builder_rejects_the_module_form() {
+    fn test_builder_rejects_the_prover_form() {
         let mk = test_signing_key();
 
-        // the stateless build path rejects the module form: the message is
-        // not the component form
+        // the stateless build path rejects the prover form: the message is
+        // not the verifier container form
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_module_form_message())
+            .with_message(&test_prover_form_message())
             .try_build();
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
-        // the stateful build path rejects the module form too
+        // the stateful build path rejects the prover form too
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_module_form_message())
+            .with_message(&test_prover_form_message())
             .try_build_advance();
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_builder_rejects_a_magic_only_message() {
+    fn test_builder_rejects_a_wrong_version() {
         let mk = test_signing_key();
 
-        // the magic check passes but no version byte follows it
+        // a version tag other than the container version rejects
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_magic_only_message())
+            .with_message(&test_unknown_version_message())
             .try_build();
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_builder_rejects_an_unknown_form() {
+    fn test_builder_rejects_a_wrong_sigil() {
         let mk = test_signing_key();
 
-        // an unknown version byte rejects as not the component form
+        // a leading varuint that is not the multiproof-evidence sigil
+        // rejects as not the container form
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_unknown_form_message())
+            .with_message(&test_wrong_sigil_message())
             .try_build();
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_builder_rejects_a_sigil_only_message() {
+        let mk = test_signing_key();
+
+        // the sigil check passes but no version tag varuint follows it
+        let result = Builder::default()
+            .with_signing_key(&mk)
+            .with_message(&test_sigil_only_message())
+            .try_build();
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_builder_rejects_an_unknown_leading_varuint() {
+        let mk = test_signing_key();
+
+        // a leading varuint no codec names rejects as not the container
+        // form
+        let result = Builder::default()
+            .with_signing_key(&mk)
+            .with_message(&test_unknown_leading_varuint())
+            .try_build();
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_builder_accepts_a_header_only_message() {
+        let mk = test_signing_key();
+
+        // the container body is not the form check's business: a message
+        // that carries only the checked header prefix builds
+        let mut msg = test_container_header();
+        msg.extend_from_slice(&[0x00, 0x00, 0x00]);
+        let result = Builder::default()
+            .with_signing_key(&mk)
+            .with_message(&msg)
+            .try_build();
+        assert!(result.is_ok());
     }
 
     #[test]
     fn test_decode_rejects_detached_multisig() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
         let sv = ViewBuilder::new(&mk).sign().build().unwrap();
         // sign with combined=false to create a detached signature
         let ms = sv.sign(&msg, false, None).unwrap();
@@ -722,11 +879,11 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_rejects_non_wasm_message() {
+    fn test_decode_rejects_a_non_container_message() {
         let mk = test_signing_key();
-        let bad_msg = b"not a wasm module at all!";
+        let bad_msg = b"not a multiproof container at all!";
         let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but non-WASM message
+        // sign with combined=true but a non-container message
         let ms = sv.sign(bad_msg.as_slice(), true, None).unwrap();
         let mut v = Vec::default();
         let sigil_bytes: Vec<u8> = SIGIL.into();
@@ -738,27 +895,45 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_rejects_the_module_form() {
+    fn test_decode_rejects_the_prover_form() {
         let mk = test_signing_key();
         let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but a module-form message
-        let ms = sv.sign(&test_module_form_message(), true, None).unwrap();
+        // sign with combined=true but a prover-form message
+        let ms = sv.sign(&test_prover_form_message(), true, None).unwrap();
         let mut v = Vec::default();
         let sigil_bytes: Vec<u8> = SIGIL.into();
         v.extend_from_slice(&sigil_bytes);
         let ms_bytes: Vec<u8> = ms.into();
         v.extend_from_slice(&ms_bytes);
         let result = Vlad::try_from(v.as_slice());
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_decode_rejects_a_wrong_version() {
+        let mk = test_signing_key();
+        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
+        // sign with combined=true but a wrong-version message
+        let ms = sv
+            .sign(&test_unknown_version_message(), true, None)
+            .unwrap();
+        let mut v = Vec::default();
+        let sigil_bytes: Vec<u8> = SIGIL.into();
+        v.extend_from_slice(&sigil_bytes);
+        let ms_bytes: Vec<u8> = ms.into();
+        v.extend_from_slice(&ms_bytes);
+        let result = Vlad::try_from(v.as_slice());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     /// Demonstrate the plog verification flow usage pattern:
-    /// extract the WASM first-lock script from the Vlad, verify it is valid
-    /// WASM, and verify the Vlad signature against the signing key.
+    /// extract the verifier multiproof container from the Vlad, verify it
+    /// carries the container form, and verify the Vlad signature against the
+    /// signing key.
     #[test]
     fn test_plog_verification_flow() {
         let mk = test_signing_key();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
@@ -766,18 +941,19 @@ mod tests {
             .try_build()
             .unwrap();
 
-        // 1. validate the Vlad structure (combined sig + WASM message)
+        // 1. validate the Vlad structure (combined sig + container message)
         vlad.validate().unwrap();
 
-        // 2. extract the WASM first-lock script
-        let wasm = vlad.wasm();
-        assert_eq!(wasm, msg.as_slice());
-        assert_eq!(&wasm[..4], &WASM_MAGIC);
+        // 2. extract the verifier multiproof container
+        let container = vlad.message();
+        assert_eq!(container, msg.as_slice());
+        assert_eq!(&container[..6], &test_container_header()[..6]);
 
-        // 3. the plog would build first_lock = Script::Bin(root_key, vlad.wasm())
-        //    (the Script construction happens in provenance-log, not here)
+        // 3. the plog would seed its first lock from vlad.message() (the
+        //    lock mounting happens in provenance-log, not here)
 
-        // 4. verify the Vlad signature over the WASM against the signing key
+        // 4. verify the Vlad signature over the container against the
+        //    signing key
         vlad.verify(&mk).unwrap();
 
         // 5. round-trip through bytes and re-verify
@@ -787,8 +963,13 @@ mod tests {
         decoded.validate().unwrap();
         decoded.verify(&mk).unwrap();
 
-        // 6. the message() accessor returns the same bytes as wasm()
-        assert_eq!(vlad.message(), vlad.wasm());
+        // 6. the message body is the framed payload alone: the check reads
+        //    the header prefix and nothing deeper
+        assert_eq!(container[6], 0x00); // family
+        assert_eq!(container[7], 0x00); // purpose
+        assert_eq!(container[8], 0x00); // empty comment varbytes
+        assert_eq!(container[9], 0x00); // zero attribute count
+        assert_eq!(&container[10..], &[0x03, 0x0a, 0x0b, 0x0c]); // payload varbytes
     }
 
     #[test]
@@ -802,7 +983,7 @@ mod tests {
         .unwrap()
         .try_build()
         .unwrap();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         let (vlad, advanced) = Builder::default()
             .with_signing_key(&mk)
@@ -812,7 +993,7 @@ mod tests {
 
         // structure checks
         vlad.validate().unwrap();
-        assert_eq!(vlad.wasm(), msg.as_slice());
+        assert_eq!(vlad.message(), msg.as_slice());
 
         // the signature carries the depth attribute
         let ms = vlad.multisig();
@@ -848,7 +1029,7 @@ mod tests {
         .unwrap()
         .try_build()
         .unwrap();
-        let msg = test_component_message();
+        let msg = test_container_message();
 
         // leaf 0 signs the vlad
         let (_vlad, advanced) = Builder::default()
@@ -891,62 +1072,63 @@ mod tests {
 
         assert!(Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .try_build_advance()
             .is_err());
     }
 
     #[test]
-    fn test_try_build_genesis_accepts_the_verifier_component_form() {
+    fn test_try_build_genesis_accepts_the_verifier_container_form() {
         let mk = test_signing_key();
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .try_build_genesis()
             .unwrap();
 
-        // the genesis install carries the multiproof verifier form, and the
-        // genesis signature verifies the first lock against the key
-        assert_eq!(vlad.message()[4], COMPONENT_VERSION_BYTE);
+        // the genesis install carries the multiproof verifier container
+        // form, and the genesis signature verifies the first lock against
+        // the key
+        assert_eq!(&vlad.message()[..6], &test_container_header()[..6]);
         vlad.validate().unwrap();
         vlad.verify(&mk).unwrap();
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_the_module_form() {
+    fn test_try_build_genesis_rejects_the_prover_form() {
         let mk = test_signing_key();
 
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_module_form_message())
+            .with_message(&test_prover_form_message())
             .try_build_genesis();
 
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_an_unknown_form() {
+    fn test_try_build_genesis_rejects_a_wrong_version() {
         let mk = test_signing_key();
 
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_unknown_form_message())
+            .with_message(&test_unknown_version_message())
             .try_build_genesis();
 
-        assert!(matches!(result, Err(Error::Vlad(VladError::ScriptForm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_a_non_wasm_message() {
+    fn test_try_build_genesis_rejects_a_non_container_message() {
         let mk = test_signing_key();
 
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(b"not a wasm module")
+            .with_message(b"not a multiproof container")
             .try_build_genesis();
 
-        assert!(matches!(result, Err(Error::Vlad(VladError::InvalidWasm))));
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
@@ -963,7 +1145,7 @@ mod tests {
 
         // a missing signing key: the build path reports it
         let result = Builder::default()
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .try_build_genesis();
         assert!(matches!(
             result,
@@ -977,14 +1159,14 @@ mod tests {
 
         let vlad = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .with_base_encoding(Base::Base32Lower)
             .try_build_genesis_encoded()
             .unwrap();
 
         let s = vlad.to_string();
         let de = EncodedVlad::try_from(s.as_str()).unwrap();
-        assert_eq!(de.to_inner().message()[4], COMPONENT_VERSION_BYTE);
+        assert_eq!(&de.to_inner().message()[..6], &test_container_header()[..6]);
     }
 
     #[test]
@@ -1001,12 +1183,13 @@ mod tests {
 
         let (vlad, advanced) = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .try_build_genesis_advance()
             .unwrap();
 
-        // the genesis install carries the multiproof verifier form
-        assert_eq!(vlad.message()[4], COMPONENT_VERSION_BYTE);
+        // the genesis install carries the multiproof verifier container
+        // form
+        assert_eq!(&vlad.message()[..6], &test_container_header()[..6]);
 
         // the advanced key verifies the genesis vlad (same tree root)
         vlad.verify(&advanced).unwrap();
@@ -1030,12 +1213,12 @@ mod tests {
 
         let (vlad, advanced) = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_component_message())
+            .with_message(&test_container_message())
             .try_build_genesis_advance_encoded()
             .unwrap();
 
         let inner = vlad.to_inner();
-        assert_eq!(inner.message()[4], COMPONENT_VERSION_BYTE);
+        assert_eq!(&inner.message()[..6], &test_container_header()[..6]);
         inner.verify(&advanced).unwrap();
     }
 }

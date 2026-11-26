@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The VLAD message is now the verifier multiproof container the multi-proof 0.4.0 container redesign defines. The message opens with the `multiproof-evidence` multicodec sigil (`0xd04001`, the varuint `0x81 0x80 0xc1 0x06`), carries the container version tag `64` and the verifier role id `0` behind it, and frames the encoded verifier program the provenance-log executor consumes as its family payload. The `check_component_form` function is replaced by `check_container_form`, which reads the three header fields only: a message whose leading varuint, whose version tag, or whose role id is anything else rejects at `Vlad::validate`, at `Vlad::try_decode_from`, and at every builder path (`try_build`, `try_build_advance`, and the encoded and genesis variants). The family, purpose, comment, attribute table, and payload are the container producer's business and are not checked. The new `multi_vlad::verifier_container` frames the minimal verifier container for callers; the canonical empty-payload form encodes as the eleven octets `81 80 c1 06 40 00 00 00 00 00 00`.
+- `VladError::ScriptForm` and `VladError::InvalidWasm` are replaced by `VladError::ContainerForm`: a message that is not the verifier multiproof container form reports the one named error. The `RootPattern` variant stays reserved for the genesis first-lock duty. The genesis builders keep their signatures and semantics: the genesis duty still checks the message before the signing state, and the message they build is now the container form.
+- VLADs built with the WASM component message form (the `\0asm` magic and the `0x0d` component version byte) reject at build and verify with `VladError::ContainerForm`. Rebuild the message as the verifier multiproof container — `multi_vlad::verifier_container` frames the minimal form — and build the Vlad again. The signing path is unchanged: the message bytes sign exactly as before.
+
+### Removed
+
+- The `multi-cbor` dev-dependency and the CBOR round-trip paths of the serde bridge. The `dag_cbor` cargo feature and the optional `multi-cbor` dependency left the crate in 0.4.0; this release removes the last CBOR plumbing, so serde remains a plain Rust serialization (human-readable formats give the struct with a `multisig` field, binary formats give the raw bytes) and no `multi-cbor` dependency remains.
+- `Vlad::wasm()`. The message is no longer WASM bytes; call `Vlad::message()`.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

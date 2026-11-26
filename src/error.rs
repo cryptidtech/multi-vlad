@@ -22,7 +22,7 @@ pub enum Error {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VladError {
-    /// Missing sigil 0x07
+    /// Missing sigil 0x1207
     #[error("Missing Vlad sigil")]
     MissingSigil,
     /// Missing signing key
@@ -34,30 +34,34 @@ pub enum VladError {
     /// Multisig is not a combined signature (message is empty)
     #[error("Vlad Multisig is not a combined signature")]
     NotCombined,
-    /// Message does not contain valid WASM binary (missing \0asm magic)
-    #[error("Vlad message is not valid WASM binary")]
-    InvalidWasm,
-    /// The message of a Vlad passes the `\0asm` magic check but is not the
-    /// WASM component form of a first-lock script: the version byte that
-    /// follows the magic is not the `0x0d` component version byte
+    /// The message of a Vlad is not the verifier multiproof container form
     ///
-    /// Rebuild the message from the log's component-form first-lock script
+    /// The form check rejects every message whose leading varuint is not
+    /// the multiproof-evidence sigil (`0xd04001`), whose second varuint is
+    /// not the container version tag `64`, or whose third varuint is not
+    /// the verifier role id `0`. A message that decodes none of the three
+    /// prefix varuints rejects the same way.
+    ///
+    /// Rebuild the message from the log's verifier multiproof container —
+    /// the container whose framed payload is the encoded verifier program —
     /// and build the Vlad again.
-    #[error("a vlad message is not the component form")]
-    ScriptForm,
-    /// A genesis Vlad's first-lock WASM does not carry the multiproof
-    /// verifier form of the root lock script mandate
+    #[error("a vlad message is not the verifier multiproof container form")]
+    ContainerForm,
+    /// A genesis Vlad's first-lock message does not carry the verifier
+    /// multiproof container form of the root lock mandate
     ///
-    /// A multiproof-era genesis installs the root pattern: the root key path
-    /// carries exactly one multiproof verifier script, which is a WASM
-    /// component. The log-foot genesis authorizes its foot entry under the
-    /// VLAD first lock, so the genesis Vlad's message is that root lock
-    /// script and must be the component form.
+    /// A container-era genesis installs the root pattern: the root key
+    /// path carries exactly one multiproof verifier container. The
+    /// log-foot genesis authorizes its foot entry under the VLAD first
+    /// lock, so the genesis Vlad's message is that root lock container and
+    /// must be the verifier container form.
     ///
-    /// The parse and builder paths now report [`VladError::ScriptForm`] for
-    /// a message that misses the component form. This variant stays
+    /// The parse and builder paths report [`VladError::ContainerForm`] for
+    /// a message that misses the container form. This variant stays
     /// reserved for the genesis first-lock duty.
-    #[error("genesis Vlad first-lock WASM does not carry the multiproof verifier component form of the root pattern")]
+    #[error(
+        "genesis Vlad first-lock message does not carry the verifier multiproof container form of the root pattern"
+    )]
     RootPattern,
 }
 
@@ -90,15 +94,18 @@ mod tests {
         assert_eq!(err.kind(), "Vlad");
         assert_eq!(
             err.to_string(),
-            "genesis Vlad first-lock WASM does not carry the multiproof verifier component form of the root pattern"
+            "genesis Vlad first-lock message does not carry the verifier multiproof container form of the root pattern"
         );
     }
 
     #[test]
-    fn test_script_form_error() {
-        let err = Error::Vlad(VladError::ScriptForm);
+    fn test_container_form_error() {
+        let err = Error::Vlad(VladError::ContainerForm);
         assert_eq!(err.kind(), "Vlad");
-        assert_eq!(err.to_string(), "a vlad message is not the component form");
+        assert_eq!(
+            err.to_string(),
+            "a vlad message is not the verifier multiproof container form"
+        );
     }
 
     #[test]

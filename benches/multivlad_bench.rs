@@ -14,7 +14,7 @@ fn bench_vlad_encoding(c: &mut Criterion) {
     .to_inner();
     let vlad = Builder::default()
         .with_signing_key(&signing_key)
-        .with_message(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00])
+        .with_message(&multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]))
         .try_build()
         .unwrap();
 

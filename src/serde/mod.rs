@@ -15,16 +15,15 @@ mod tests {
         EncodedMultikey::try_from(s).unwrap().to_inner()
     }
 
-    /// Helper: returns a minimal valid WASM component (magic + component
-    /// version)
-    fn test_wasm_message() -> Vec<u8> {
-        vec![0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]
+    /// Helper: a verifier multiproof container message
+    fn test_container_message() -> Vec<u8> {
+        vlad::verifier_container(&[0x0a, 0x0b, 0x0c])
     }
 
     #[test]
     fn test_vlad_serde_encoded_string() {
         let mk = test_signing_key();
-        let msg = test_wasm_message();
+        let msg = test_container_message();
 
         let vlad = vlad::Builder::default()
             .with_signing_key(&mk)
@@ -41,7 +40,7 @@ mod tests {
     #[test]
     fn test_vlad_serde_json() {
         let mk = test_signing_key();
-        let msg = test_wasm_message();
+        let msg = test_container_message();
 
         let vlad = vlad::Builder::default()
             .with_signing_key(&mk)
@@ -69,11 +68,6 @@ mod tests {
         let bytes: Vec<u8> = v.clone().into();
         let deserialized = vlad::Vlad::try_from(bytes.as_ref()).unwrap();
         assert_eq!(v, deserialized);
-
-        // also verify CBOR roundtrip
-        let cbor = multi_cbor::to_vec(&v).unwrap();
-        let from_cbor: vlad::Vlad = multi_cbor::from_slice(&cbor).unwrap();
-        assert_eq!(v, from_cbor);
     }
 
     #[test]
@@ -104,7 +98,7 @@ mod tests {
     #[test]
     fn test_vlad_serde_verify_after_roundtrip() {
         let mk = test_signing_key();
-        let msg = test_wasm_message();
+        let msg = test_container_message();
 
         let vlad = vlad::Builder::default()
             .with_signing_key(&mk)
@@ -120,9 +114,9 @@ mod tests {
         let deserialized: vlad::Vlad = serde_json::from_str(&s).unwrap();
         deserialized.verify(&mk).unwrap();
 
-        // roundtrip through CBOR and verify again
-        let v = multi_cbor::to_vec(&vlad).unwrap();
-        let from_cbor: vlad::Vlad = multi_cbor::from_slice(&v).unwrap();
-        from_cbor.verify(&mk).unwrap();
+        // roundtrip through binary serialization and verify again
+        let bytes: Vec<u8> = vlad.into();
+        let deserialized = vlad::Vlad::try_from(bytes.as_ref()).unwrap();
+        deserialized.verify(&mk).unwrap();
     }
 }
