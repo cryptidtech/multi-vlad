@@ -110,7 +110,7 @@ The former `bs-multicid` workspace crate contained two types: `Cid` and `Vlad`. 
 - `Cid` needs `multi-hash` for the `Multihash` field.
 - `Vlad` needs `multi-key` and `multi-sig` for the inner `Multisig`.
 
-Splitting the crate lets a downstream crate depend on only the type it needs. For example, `wacc` needed `Cid` but not `Vlad`, so `wacc` did not pull in `multi-key` or `multi-sig`.
+Splitting the crate lets a downstream crate depend on only the type it needs. One historic consumer, the `wacc` runtime of the earlier releases, needed `Cid` but not `Vlad`, so it pulled in neither `multi-key` nor `multi-sig`. That consumer retired with the wacc archive.
 
 The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. `Vlad` does not depend on `multi-hash`. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil, the container version tag, and the verifier role id. The executor that runs the lock containers lives in `provenance-log`.
 
