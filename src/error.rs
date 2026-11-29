@@ -47,22 +47,25 @@ pub enum VladError {
     /// and build the Vlad again.
     #[error("a vlad message is not the verifier multiproof container form")]
     ContainerForm,
-    /// A genesis Vlad's first-lock message does not carry the verifier
-    /// multiproof container form of the root lock mandate
+    /// The genesis ceremony's leaf-0 slot is at or below the pool's
+    /// high-water mark
     ///
-    /// A container-era genesis installs the root pattern: the root key
-    /// path carries exactly one multiproof verifier container. The
-    /// log-foot genesis authorizes its foot entry under the VLAD first
-    /// lock, so the genesis Vlad's message is that root lock container and
-    /// must be the verifier container form.
+    /// The genesis ceremony consumes both leaves of the ephemeral
+    /// depth-1 key from leaf 0. A key whose next index sits above zero
+    /// already consumed the leaf the ceremony signs first: its leaf-0
+    /// slot is at or below the high-water mark, and the ceremony aborts
+    /// before any signature.
+    #[error("the genesis ceremony's leaf-0 slot is at or below the pool's high-water mark")]
+    LeafBelowHighWater,
+    /// The genesis signature pool is exhausted before the detached
+    /// leaf-1 signature
     ///
-    /// The parse and builder paths report [`VladError::ContainerForm`] for
-    /// a message that misses the container form. This variant stays
-    /// reserved for the genesis first-lock duty.
-    #[error(
-        "genesis Vlad first-lock message does not carry the verifier multiproof container form of the root pattern"
-    )]
-    RootPattern,
+    /// The ceremony's first consumption leaves the pool without a leaf
+    /// for the second one. A balanced depth-1 pool never reaches this:
+    /// the guard is the fail-closed defense for a pool that spends its
+    /// last leaf before the detached authorization signature runs.
+    #[error("the genesis signature pool is exhausted before the detached leaf-1 signature")]
+    PoolExhausted,
 }
 
 impl Error {
@@ -89,12 +92,22 @@ mod tests {
     }
 
     #[test]
-    fn test_root_pattern_error() {
-        let err = Error::Vlad(VladError::RootPattern);
+    fn test_leaf_below_high_water_error() {
+        let err = Error::Vlad(VladError::LeafBelowHighWater);
         assert_eq!(err.kind(), "Vlad");
         assert_eq!(
             err.to_string(),
-            "genesis Vlad first-lock message does not carry the verifier multiproof container form of the root pattern"
+            "the genesis ceremony's leaf-0 slot is at or below the pool's high-water mark"
+        );
+    }
+
+    #[test]
+    fn test_pool_exhausted_error() {
+        let err = Error::Vlad(VladError::PoolExhausted);
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "the genesis signature pool is exhausted before the detached leaf-1 signature"
         );
     }
 

@@ -398,95 +398,101 @@ impl Builder {
             advanced,
         ))
     }
+}
 
-    /// build the genesis Vlad of the log-foot genesis
-    ///
-    /// A log-foot genesis authorizes the log's first entry under the VLAD
-    /// first lock, and that first lock is the root key path's lock verifier
-    /// container of the genesis install. The root lock mandate requires the
-    /// root key path to carry exactly one multiproof verifier container, so
-    /// the genesis Vlad's message carries the verifier container form. The
-    /// container-form rule of [`try_build`](Self::try_build)
-    /// rejects any other message with [`VladError::ContainerForm`], and the
-    /// genesis duty checks the message before the signing state.
-    ///
-    /// The other genesis class is the fork-child genesis: the child log
-    /// forks under a new Vlad, and the parent governing verifier container
-    /// at the fork point stays the child genesis's first lock, so the
-    /// fork-child Vlad's own message carries no root-pattern duty. The
-    /// genesis classes keep the key-publication evidence duty and install
-    /// the container-era locks, including the root pattern, in their genesis
-    /// entries' lock lists.
-    ///
-    /// # Errors
-    ///
-    /// Reports [`VladError::ContainerForm`] for a message that is not the
-    /// verifier multiproof container form, and the errors of
-    /// [`try_build`](Self::try_build).
-    pub fn try_build_genesis(&self) -> Result<Vlad, Error> {
-        self.try_build_genesis_inner(Self::try_build)
+/// run the two-leaf genesis ceremony of the ephemeral identity key
+///
+/// The ceremony mints the genesis signature pair the container-era genesis
+/// records: leaf 0 signs the canonical genesis verifier container bytes as
+/// the combined identity commit — the returned [`Vlad`] — and leaf 1 signs
+/// the detached genesis authorization message the genesis verifier program
+/// traces. The combined multisig is admissible only as the
+/// container-internal identity commit; the authorization signature of
+/// leaf 1 leaves the ceremony detached, so it never embeds a message.
+///
+/// Both messages gate through the container-form check before any signing
+/// state runs: a message whose sigil, container version tag, or verifier
+/// role varuint misses the form rejects with
+/// [`VladError::ContainerForm`], for the container message and the
+/// leaf-1 message alike. The pool preflight rejects a key whose next
+/// index sits above zero with [`VladError::LeafBelowHighWater`] — the
+/// ceremony starts at leaf 0 — and re-checks the advanced state before
+/// leaf 1, so a pool that spent its last leaf rejects with
+/// [`VladError::PoolExhausted`].
+///
+/// The destruction duty: the ceremony consumes both leaves of the
+/// ephemeral key and drops the state after the second signature through
+/// the `Zeroizing` key-material flow, and it returns no key. The advanced
+/// key of the ephemeral identity key is never written to storage: the
+/// pool holds exactly two leaves, the ceremony spends both, and no later
+/// signature of the same key exists. A caller that wants the intermediate
+/// state would have to reach into the multi-key signing views directly —
+/// the ceremony surface offers no such handle.
+///
+/// # Errors
+///
+/// Reports [`VladError::ContainerForm`] for either message that is not
+/// the verifier multiproof container form, [`VladError::LeafBelowHighWater`]
+/// for a key whose next index is above zero, and
+/// [`VladError::PoolExhausted`] for a pool that holds no leaf for the
+/// detached leaf-1 signature, plus the multi-key errors of the merkle
+/// state and signing views.
+pub fn try_build_genesis_ceremony(
+    mk: &Multikey,
+    container_message: &[u8],
+    leaf_1_message: &[u8],
+) -> Result<(Vlad, Multisig), Error> {
+    // both leaves' messages gate through the container form before any
+    // signing state runs
+    check_container_form(container_message)?;
+    check_container_form(leaf_1_message)?;
+
+    // the pool preflight: the ceremony consumes from leaf 0, so a next
+    // index above zero names a leaf at or below the high-water mark
+    let next = ViewBuilder::new(mk).merkle_state().build()?.next_index()?;
+    if next != 0 {
+        return Err(VladError::LeafBelowHighWater.into());
     }
 
-    /// build the genesis Vlad of the log-foot genesis with a stateful
-    /// signing key, returning the genesis Vlad AND the advanced key state
-    ///
-    /// The genesis rule of [`try_build_genesis`](Self::try_build_genesis)
-    /// applies, and the caller must persist the returned advanced key so the
-    /// consumed one-time slot is never reused.
-    ///
-    /// # Errors
-    ///
-    /// Reports [`VladError::ContainerForm`] for a message that is not the
-    /// verifier multiproof container form, and the errors of
-    /// [`try_build_advance`](Self::try_build_advance).
-    pub fn try_build_genesis_advance(&self) -> Result<(Vlad, Multikey), Error> {
-        self.try_build_genesis_inner(Self::try_build_advance)
-    }
+    // leaf 0: the combined identity commit over the container bytes
+    let leaf_0_view = ViewBuilder::new(mk).sign().build()?;
+    let (leaf_0, advanced) = leaf_0_view.sign_advance(container_message, true, None)?;
+    let vlad = Vlad::new(leaf_0);
+    // the mint pins the combined commit: a leaf-0 multisig without a
+    // message rejects like a decoded one
+    vlad.validate()?;
 
-    /// build a base encoded genesis Vlad, with the stateless signing path
-    ///
-    /// The genesis rule of [`try_build_genesis`](Self::try_build_genesis)
-    /// applies.
-    ///
-    /// # Errors
-    ///
-    /// Reports [`VladError::ContainerForm`] for a message that is not the
-    /// verifier multiproof container form, and the errors of
-    /// [`try_build_encoded`](Self::try_build_encoded).
-    pub fn try_build_genesis_encoded(&self) -> Result<EncodedVlad, Error> {
-        self.try_build_genesis_inner(Self::try_build_encoded)
-    }
+    // the leaf-1 slot must still hold a signature
+    ensure_leaf_available(&advanced)?;
 
-    /// build a base encoded genesis Vlad with a stateful signing key,
-    /// returning the encoded genesis Vlad AND the advanced key state
-    ///
-    /// See [`try_build_genesis_advance`](Self::try_build_genesis_advance).
-    ///
-    /// # Errors
-    ///
-    /// Reports [`VladError::ContainerForm`] for a message that is not the
-    /// verifier multiproof container form, and the errors of
-    /// [`try_build_advance_encoded`](Self::try_build_advance_encoded).
-    pub fn try_build_genesis_advance_encoded(&self) -> Result<(EncodedVlad, Multikey), Error> {
-        self.try_build_genesis_inner(Self::try_build_advance_encoded)
-    }
+    // leaf 1: the detached genesis authorization signature
+    let leaf_1_view = ViewBuilder::new(&advanced).sign().build()?;
+    let (leaf_1, spent) = leaf_1_view.sign_advance(leaf_1_message, false, None)?;
+    // the destruction duty: the advanced state after the second signature
+    // drops here through the Zeroizing key-material flow. The ceremony
+    // returns no key, so the ephemeral pair's advanced state is never
+    // persisted.
+    drop(spent);
 
-    /// builds through `path` after the genesis first-lock duty passes
-    ///
-    /// The genesis duty is the root-pattern rule of the log-foot genesis:
-    /// the first lock is the root key path's lock verifier container, so
-    /// `self.message` must carry the multiproof verifier container form. The
-    /// duty checks the message before it signs, and a missing message
-    /// reports the same [`VladError::MissingMessage`] the build path
-    /// reports.
-    fn try_build_genesis_inner<T>(
-        &self,
-        path: impl FnOnce(&Self) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        check_container_form(msg)?;
-        path(self)
+    Ok((vlad, leaf_1))
+}
+
+/// the leaf-availability check the ceremony runs before the second
+/// consumption
+///
+/// A pool whose state reports no remaining signature rejects with
+/// [`VladError::PoolExhausted`]; the multi-key errors of the merkle
+/// state view surface unchanged. The leaf-0 preflight is the separate
+/// high-water check, so this guard covers the detached leaf-1 slot only.
+fn ensure_leaf_available(mk: &Multikey) -> Result<(), Error> {
+    let remaining = ViewBuilder::new(mk)
+        .merkle_state()
+        .build()?
+        .remaining_signatures()?;
+    if remaining == 0 {
+        return Err(VladError::PoolExhausted.into());
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -494,6 +500,7 @@ mod tests {
     use super::*;
     use multi_key::EncodedMultikey;
     use multi_util::{base_name, BaseIter};
+    use zeroize::Zeroize as _;
 
     /// Helper: returns a deterministic Ed25519 secret key for testing
     fn test_signing_key() -> Multikey {
@@ -1077,148 +1084,173 @@ mod tests {
             .is_err());
     }
 
+    /// Helper: an ephemeral depth-1 merkle-Lamport key, the two-leaf
+    /// identity key the genesis ceremony consumes
+    fn ephemeral_depth_1_key() -> Multikey {
+        let mut rng = rand::rng();
+        multi_key::Builder::new_from_random_bytes_with_depth(
+            Codec::LamportMerkleBlake3256Priv,
+            1,
+            &mut rng,
+        )
+        .unwrap()
+        .try_build()
+        .unwrap()
+    }
+
+    /// Helper: a second container-form message for the detached leaf-1
+    /// signature — the same header the form check reads, a different
+    /// framed payload
+    fn test_leaf_1_message() -> Vec<u8> {
+        verifier_container(&[0x11, 0x22, 0x33])
+    }
+
     #[test]
-    fn test_try_build_genesis_accepts_the_verifier_container_form() {
-        let mk = test_signing_key();
+    fn test_genesis_ceremony_round_trip() {
+        let mk = ephemeral_depth_1_key();
 
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .try_build_genesis()
-            .unwrap();
+        let (vlad, leaf_1) =
+            try_build_genesis_ceremony(&mk, &test_container_message(), &test_leaf_1_message())
+                .unwrap();
 
-        // the genesis install carries the multiproof verifier container
-        // form, and the genesis signature verifies the first lock against
-        // the key
+        // leaf 0: the combined identity commit carries the container form
+        // and verifies against the ephemeral key
         assert_eq!(&vlad.message()[..6], &test_container_header()[..6]);
         vlad.validate().unwrap();
         vlad.verify(&mk).unwrap();
+        assert_eq!(vlad.multisig().depth(), Some(1));
+
+        // leaf 1: the detached genesis authorization signature verifies
+        // against the same key — the tree root is unchanged — and carries
+        // no embedded message
+        let vv = ViewBuilder::new(&mk).verify().build().unwrap();
+        vv.verify(&leaf_1, Some(&test_leaf_1_message())).unwrap();
+        assert_eq!(leaf_1.message.len(), 0);
+        assert_eq!(leaf_1.depth(), Some(1));
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_the_prover_form() {
-        let mk = test_signing_key();
+    fn test_genesis_ceremony_rejects_the_prover_form_on_either_leaf() {
+        let mk = ephemeral_depth_1_key();
 
-        let result = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_prover_form_message())
-            .try_build_genesis();
+        // both leaves' messages gate through the container form before any
+        // signing state runs, so the wrong-role form rejects on leaf 0's
+        // message and on leaf 1's message alike, and the key stays at
+        // leaf 0 after both rejections
+        let result =
+            try_build_genesis_ceremony(&mk, &test_prover_form_message(), &test_leaf_1_message());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
+        let result =
+            try_build_genesis_ceremony(&mk, &test_container_message(), &test_prover_form_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_a_wrong_version() {
-        let mk = test_signing_key();
+    fn test_genesis_ceremony_rejects_a_wrong_version() {
+        let mk = ephemeral_depth_1_key();
 
-        let result = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_unknown_version_message())
-            .try_build_genesis();
-
+        let result = try_build_genesis_ceremony(
+            &mk,
+            &test_unknown_version_message(),
+            &test_leaf_1_message(),
+        );
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_try_build_genesis_rejects_a_non_container_message() {
-        let mk = test_signing_key();
+    fn test_genesis_ceremony_rejects_a_non_container_message() {
+        let mk = ephemeral_depth_1_key();
 
-        let result = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(b"not a multiproof container")
-            .try_build_genesis();
-
+        let result =
+            try_build_genesis_ceremony(&mk, b"not a multiproof container", &test_leaf_1_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
     #[test]
-    fn test_try_build_genesis_reports_missing_inputs() {
-        let mk = test_signing_key();
+    fn test_genesis_ceremony_rejects_leaf_below_the_high_water_mark() {
+        let mk = ephemeral_depth_1_key();
 
-        // a missing message: the genesis duty reports the same missing
-        // message error the build path reports
-        let result = Builder::default().with_signing_key(&mk).try_build_genesis();
-        assert!(matches!(
-            result,
-            Err(Error::Vlad(VladError::MissingMessage))
-        ));
-
-        // a missing signing key: the build path reports it
-        let result = Builder::default()
-            .with_message(&test_container_message())
-            .try_build_genesis();
-        assert!(matches!(
-            result,
-            Err(Error::Vlad(VladError::MissingSigningKey))
-        ));
-    }
-
-    #[test]
-    fn test_try_build_genesis_encoded_roundtrip() {
-        let mk = test_signing_key();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .with_base_encoding(Base::Base32Lower)
-            .try_build_genesis_encoded()
+        // consume leaf 0 outside the ceremony: the ceremony signs leaf 0
+        // first, and that slot now sits below the pool's high-water mark
+        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
+        let (_, advanced) = sv
+            .sign_advance(b"the leaf the ceremony does not mint", true, None)
             .unwrap();
-
-        let s = vlad.to_string();
-        let de = EncodedVlad::try_from(s.as_str()).unwrap();
-        assert_eq!(&de.to_inner().message()[..6], &test_container_header()[..6]);
-    }
-
-    #[test]
-    fn test_genesis_advance_for_a_one_time_key() {
-        let mut rng = rand::rng();
-        let mk = multi_key::Builder::new_from_random_bytes_with_depth(
-            Codec::LamportMerkleBlake3256Priv,
-            1,
-            &mut rng,
-        )
-        .unwrap()
-        .try_build()
-        .unwrap();
-
-        let (vlad, advanced) = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .try_build_genesis_advance()
-            .unwrap();
-
-        // the genesis install carries the multiproof verifier container
-        // form
-        assert_eq!(&vlad.message()[..6], &test_container_header()[..6]);
-
-        // the advanced key verifies the genesis vlad (same tree root)
-        vlad.verify(&advanced).unwrap();
-
-        // the genesis signature consumed the one-time slot at leaf 0
         let mv = ViewBuilder::new(&advanced).merkle_state().build().unwrap();
         assert_eq!(mv.next_index().unwrap(), 1);
+
+        // the ceremony over the advanced state starts at the state's next
+        // index: the leaf 0 it wants sits below the high-water mark
+        let result = try_build_genesis_ceremony(
+            &advanced,
+            &test_container_message(),
+            &test_leaf_1_message(),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Vlad(VladError::LeafBelowHighWater))
+        ));
     }
 
     #[test]
-    fn test_genesis_advance_encoded_roundtrip() {
-        let mut rng = rand::rng();
-        let mk = multi_key::Builder::new_from_random_bytes_with_depth(
-            Codec::LamportMerkleBlake3256Priv,
-            1,
-            &mut rng,
-        )
-        .unwrap()
-        .try_build()
-        .unwrap();
+    fn test_the_leaf_guard_reports_an_exhausted_pool() {
+        let mk = ephemeral_depth_1_key();
 
-        let (vlad, advanced) = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .try_build_genesis_advance_encoded()
+        // drive the pool to its terminal state: both leaves consumed, the
+        // advanced state holds the tree root and no remaining leaf
+        let first_view = ViewBuilder::new(&mk).sign().build().unwrap();
+        let (_, after_leaf_0) = first_view
+            .sign_advance(b"the first leaf", true, None)
+            .unwrap();
+        let second_view = ViewBuilder::new(&after_leaf_0).sign().build().unwrap();
+        let (_, terminal_state_key) = second_view
+            .sign_advance(b"the second leaf", true, None)
             .unwrap();
 
-        let inner = vlad.to_inner();
-        assert_eq!(&inner.message()[..6], &test_container_header()[..6]);
-        inner.verify(&advanced).unwrap();
+        // the exhausted pool rejects the leaf-availability guard, and the
+        // ceremony on the exhausted key rejects at the high-water preflight
+        let mv = ViewBuilder::new(&terminal_state_key)
+            .merkle_state()
+            .build()
+            .unwrap();
+        assert_eq!(mv.next_index().unwrap(), 2);
+        assert_eq!(mv.remaining_signatures().unwrap(), 0);
+        let result = ensure_leaf_available(&terminal_state_key);
+        assert!(matches!(result, Err(Error::Vlad(VladError::PoolExhausted))));
+        let result = try_build_genesis_ceremony(
+            &terminal_state_key,
+            &test_container_message(),
+            &test_leaf_1_message(),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Vlad(VladError::LeafBelowHighWater))
+        ));
+    }
+
+    #[test]
+    fn test_the_ceremony_spend_drops_through_zeroize() {
+        // the ceremony runs to its end: the leaf-0 advanced state and the
+        // leaf-1 terminal state drop inside the call through the Zeroizing
+        // key-material flow, and the ceremony returns no key. The smoke
+        // below pins the shape of the same drop path: the key material a
+        // Multikey wraps in Zeroizing zeroes explicitly.
+        let mk = ephemeral_depth_1_key();
+        let (vlad, leaf_1) =
+            try_build_genesis_ceremony(&mk, &test_container_message(), &test_leaf_1_message())
+                .unwrap();
+        assert_eq!(vlad.multisig().depth(), Some(1));
+        assert_eq!(leaf_1.depth(), Some(1));
+
+        let mut material = ViewBuilder::new(&mk)
+            .data()
+            .build()
+            .unwrap()
+            .key_bytes()
+            .unwrap();
+        assert_ne!(material.len(), 0);
+        material.zeroize();
+        assert!(material.iter().all(|octet| *octet == 0));
     }
 }

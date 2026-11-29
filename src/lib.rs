@@ -106,8 +106,8 @@ pub use error::{Error, VladError};
 /// Vlad content identifier types
 pub mod vlad;
 pub use vlad::{
-    verifier_container, Builder, EncodedVlad, Vlad, CONTAINER_SIGIL, CONTAINER_VERSION,
-    VERIFIER_ROLE,
+    try_build_genesis_ceremony, verifier_container, Builder, EncodedVlad, Vlad, CONTAINER_SIGIL,
+    CONTAINER_VERSION, VERIFIER_ROLE,
 };
 
 /// Serde serialization for Vlad

@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Build a `Vlad` using a merkle-tree Lamport post-quantum ephemeral key pair.
+//! Build a `Vlad` and its detached genesis authorization signature with the
+//! two-leaf genesis ceremony over a merkle-tree Lamport ephemeral key pair.
 //!
-//! A Vlad is created by signing a verifier multiproof container with an
-//! ephemeral
-//! key pair. In a real deployment the same ephemeral key is later used to sign
-//! the first provenance-log entry, so the key must be usable for at least two
-//! signatures. Merkle-tree Lamport (`lamport-merkle-blake3-256`) is a stateful
-//! hash-based scheme: a tree of depth `d` holds `2^d` one-time Lamport leaves.
-//! At depth 1 that is exactly two signatures — one for the Vlad and one for
-//! the first provenance-log entry.
+//! The two-leaf genesis ceremony records two signatures from one ephemeral
+//! key: leaf 0 signs the canonical genesis verifier container as the
+//! combined identity commit — the `Vlad` — and leaf 1 signs a detached
+//! genesis authorization message. Merkle-tree Lamport
+//! (`lamport-merkle-blake3-256`) is a stateful hash-based scheme: a tree of
+//! depth `d` holds `2^d` one-time Lamport leaves, so at depth 1 the tree
+//! holds exactly the two leaves the ceremony spends.
 //!
-//! Merkle keys are stateful: [`Builder::try_build_advance`] returns both the
-//! Vlad and the advanced key state. The caller MUST persist the advanced key
-//! so the consumed leaf is never reused.
+//! The ceremony consumes both leaves and destroys the key material: the
+//! advanced key of the ephemeral identity key is NEVER persisted, because
+//! no leaf remains for any later signature.
 //!
 //! See the `xmss` example for a larger-capacity stateful alternative and the
 //! `ed25519` example for an equivalent with Ed25519.
 
 use multi_codec::Codec;
-use multi_key::{Builder as MkBuilder, Multikey};
+use multi_key::{Builder as MkBuilder, Multikey, ViewBuilder};
 use multi_util::CodecInfo as _;
-use multi_vlad::{Builder, Vlad};
+use multi_vlad::{try_build_genesis_ceremony, verifier_container, Vlad};
 
 fn main() {
     // 1. Generate a random depth-1 merkle-Lamport signing key (the ephemeral
-    //    key pair). Depth 1 yields 2^1 = 2 one-time signatures — exactly what
-    //    a Vlad plus its first provenance-log entry needs.
+    //    identity key pair). Depth 1 yields 2^1 = 2 one-time leaves — exactly
+    //    the two the ceremony consumes.
     let mut rng = rand::rng();
     let mk: Multikey =
         MkBuilder::new_from_random_bytes_with_depth(Codec::LamportMerkleBlake3256Priv, 1, &mut rng)
@@ -33,48 +33,51 @@ fn main() {
             .try_build()
             .unwrap();
 
-    // 2. Frame a minimal verifier multiproof container. A real container is
-    //    produced by the log's policy path; the framed payload here stands in
-    //    for the encoded verifier program the executor consumes.
-    let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
+    // 2. Frame the two messages. Leaf 0 signs the canonical genesis verifier
+    //    container as the identity commit; leaf 1 signs the genesis
+    //    authorization message the genesis verifier program traces. A real
+    //    container is produced by the log's policy path; the framed payloads
+    //    here stand in for the encoded verifier program the executor
+    //    consumes.
+    let container = verifier_container(&[0x0a, 0x0b, 0x0c]);
+    let leaf_1_message = verifier_container(&[0x11, 0x22, 0x33]);
 
-    // 3. Build the Vlad: sign the container with the ephemeral merkle key
-    //    (combined=true) and capture the advanced key state.
-    let (vlad, advanced): (Vlad, Multikey) = Builder::default()
-        .with_signing_key(&mk)
-        .with_message(&container)
-        .try_build_advance()
-        .unwrap();
+    // 3. Run the two-leaf genesis ceremony. Both messages pass the
+    //    container-form gate before any leaf is spent, the pool starts at
+    //    leaf 0, and the ceremony returns the Vlad and the detached leaf-1
+    //    signature while the key state after the second signature drops
+    //    through the Zeroizing key-material flow — the ceremony surface
+    //    offers no handle on it, so nothing is persisted.
+    let (vlad, leaf_1) = try_build_genesis_ceremony(&mk, &container, &leaf_1_message).unwrap();
 
     // 4. Validate the Vlad structure: combined signature + container form.
     vlad.validate().unwrap();
-
-    // 5. Extract the verifier multiproof container.
     assert_eq!(vlad.message(), &container[..]);
 
-    // 6. Verify the signature over the container. Both the original key and
-    //    the advanced key work (the merkle root does not change on advance).
+    // 5. Verify both leaves. The merkle root does not change as the state
+    //    advances, so the original ephemeral key verifies both signatures —
+    //    the combined commit directly, and the detached leaf-1 signature
+    //    against its message bytes.
     vlad.verify(&mk).unwrap();
-    vlad.verify(&advanced).unwrap();
+    ViewBuilder::new(&mk)
+        .verify()
+        .build()
+        .unwrap()
+        .verify(&leaf_1, Some(&leaf_1_message))
+        .unwrap();
 
-    // 7. Round-trip through bytes and re-verify with the advanced key.
+    // 6. Round-trip the Vlad through bytes and re-verify.
     let bytes: Vec<u8> = vlad.clone().into();
     let decoded = Vlad::try_from(&bytes[..]).unwrap();
     assert_eq!(vlad, decoded);
-    decoded.verify(&advanced).unwrap();
+    decoded.verify(&mk).unwrap();
 
-    // 8. In a real deployment the `advanced` key MUST be persisted now: leaf 0
-    //    is consumed and the next signature (the first plog entry) uses leaf 1.
-    let mv = multi_key::ViewBuilder::new(&advanced)
-        .merkle_state()
-        .build()
-        .unwrap();
-    assert_eq!(mv.next_index().unwrap(), 1);
-    assert_eq!(mv.remaining_signatures().unwrap(), 1);
-
-    println!("merkle-Lamport (blake3-256, depth 1) Vlad built and verified successfully");
-    println!("  codec:        {:?}", vlad.codec());
-    println!("  container bytes: {}", vlad.message().len());
-    println!("  total bytes:  {}", bytes.len());
-    println!("  leaves left:  {}", mv.remaining_signatures().unwrap());
+    println!("merkle-Lamport (blake3-256, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed");
+    println!("  codec:             {:?}", vlad.codec());
+    println!("  container bytes:   {}", vlad.message().len());
+    println!(
+        "  leaf-1 signature:  detached, tree depth {}",
+        leaf_1.depth().unwrap_or(0)
+    );
+    println!("  vlad total bytes:  {}", bytes.len());
 }
