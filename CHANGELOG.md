@@ -5,6 +5,47 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-29
+
+The genesis ceremony release. The genesis builders of 0.4.0 retire: a
+builder method cannot model a two-leaf ceremony that destroys its own
+key, so the ceremony becomes a free-function construction. No
+compatibility path with the 0.4.0 genesis builders ships.
+
+### Added
+
+- `try_build_genesis_ceremony(mk, container_message, leaf_1_message)`.
+  The ceremony mints the genesis Vlad of the container-era genesis and
+  the detached genesis authorization signature from one ephemeral
+  two-leaf key in one call: leaf 0 signs the genesis container's
+  canonical verifier bytes combined (the VLAD carries the combined
+  identity commit), leaf 1 signs the second message detached, and the
+  advanced state drops after the second signature — the ceremony
+  returns no key, and no later signature of the same key exists. Both
+  messages gate through the container-form check before any signing
+  state runs. The pool preflight aborts with
+  `VladError::LeafBelowHighWater` when the key's next index sits above
+  zero — the ceremony starts at leaf 0 — and `VladError::PoolExhausted`
+  when the last leaf is gone before the detached signature. The
+  Zeroizing key-material flow drops the spent pool out of scope.
+
+### Removed
+
+- **Breaking — the genesis builder methods.** `try_build_genesis`,
+  `try_build_genesis_advance`, `try_build_genesis_encoded`, and
+  `try_build_genesis_advance_encoded` leave the `Builder`. The
+  `VladError::RootPattern` variant leaves with them: the log-foot
+  genesis pattern they guarded has no successor in the ceremony class,
+  and the ceremony takes the caller's container messages verbatim.
+- **Breaking — the error variants.** `LeafBelowHighWater` and
+  `PoolExhausted` join `VladError` as the ceremony's leaf-budget
+  errors.
+
+### Changed
+
+- The `examples/lamport_merkle.rs` example and the crate docs follow
+  the ceremony construction.
+
 ## [0.4.0] - 2026-11-26
 
 The verifier-container release. The VLAD message becomes the verifier
