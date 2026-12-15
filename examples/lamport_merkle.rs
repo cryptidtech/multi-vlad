@@ -35,10 +35,9 @@ fn main() {
 
     // 2. Frame the two messages. Leaf 0 signs the canonical genesis verifier
     //    container as the identity commit; leaf 1 signs the genesis
-    //    authorization message the genesis verifier program traces. A real
-    //    container is produced by the log's policy path; the framed payloads
-    //    here stand in for the encoded verifier program the executor
-    //    consumes.
+    //    authorization message the genesis transcript checks. A real
+    //    container is produced by the log's policy path; the bodies here
+    //    stand in for the container content the producer writes.
     let container = verifier_container(&[0x0a, 0x0b, 0x0c]);
     let leaf_1_message = verifier_container(&[0x11, 0x22, 0x33]);
 

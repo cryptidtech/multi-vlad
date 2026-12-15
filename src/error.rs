@@ -38,13 +38,12 @@ pub enum VladError {
     ///
     /// The form check rejects every message whose leading varuint is not
     /// the multiproof-evidence sigil (`0xd04001`), whose second varuint is
-    /// not the container version tag `64`, or whose third varuint is not
+    /// not the container version tag `65`, or whose third varuint is not
     /// the verifier role id `0`. A message that decodes none of the three
     /// prefix varuints rejects the same way.
     ///
-    /// Rebuild the message from the log's verifier multiproof container —
-    /// the container whose framed payload is the encoded verifier program —
-    /// and build the Vlad again.
+    /// Rebuild the message from the log's verifier multiproof container and
+    /// build the Vlad again.
     #[error("a vlad message is not the verifier multiproof container form")]
     ContainerForm,
     /// The genesis ceremony's leaf-0 slot is at or below the pool's

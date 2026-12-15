@@ -32,9 +32,10 @@ fn main() {
         .try_build()
         .unwrap();
 
-    // 2. Frame a minimal verifier multiproof container. A real container is
-    //    produced by the log's policy path; the framed payload here stands in
-    //    for the encoded verifier program the executor consumes.
+    // 2. Frame a verifier multiproof container: the header the form check
+    //    reads, then the container body. A real container is produced by the
+    //    log's policy path; the body here stands in for the container
+    //    content the producer writes.
     let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
 
     // 3. Build the Vlad: sign the container with the ephemeral XMSS key

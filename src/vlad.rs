@@ -6,7 +6,7 @@ use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder};
 use multi_sig::Multisig;
 use multi_trait::{EncodeInto, EncodeIntoBuffer, Null, TryDecodeFrom};
-use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varbytes, Varuint};
+use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varuint};
 
 /// the Vlad multicodec sigil
 pub const SIGIL: Codec = Codec::Vlad;
@@ -15,8 +15,8 @@ pub const SIGIL: Codec = Codec::Vlad;
 ///
 /// A VLAD message is a verifier multiproof container: it opens with the
 /// `multiproof-evidence` sigil, carries the container version tag and the
-/// verifier role behind it, and frames the encoded verifier program the
-/// provenance-log executor consumes as its family payload.
+/// verifier role behind it, and frames the container body the producer
+/// writes behind the three-field header.
 pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 
 /// the container version tag a VLAD message carries
@@ -25,44 +25,38 @@ pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 /// container form. The version is not a codec row: it is the internal layout
 /// tag the header carries behind the container sigil, and a message whose
 /// version field carries another value rejects at the container-form check.
-pub const CONTAINER_VERSION: u64 = 64;
+pub const CONTAINER_VERSION: u64 = 65;
 
 /// the verifier role wire id a VLAD message carries
 ///
 /// The container header names the side the container is for, and a VLAD
-/// carries the verifier side: the role whose family payload holds the
-/// challenge program the executor runs. The verifier role id is `0`; the
-/// prover role id `1` rejects at the container-form check.
+/// carries the verifier side: the role whose transcript holds the check
+/// commands the executor runs. The verifier role id is `0`; the prover
+/// role id `1` rejects at the container-form check.
 pub const VERIFIER_ROLE: u64 = 0;
 
-/// the canonical wire bytes of a minimal verifier multiproof container
+/// the canonical wire bytes of a verifier multiproof container
 ///
 /// The framing helper for the message a VLAD carries. It writes the header
 /// the container-form check reads — the multiproof-evidence sigil
 /// ([`CONTAINER_SIGIL`]), the container version tag ([`CONTAINER_VERSION`]),
-/// and the verifier role id ([`VERIFIER_ROLE`]) — followed by the
-/// signed-challenge family id `0`, the log-event-authorization purpose id
-/// `0`, an empty comment varbytes, a zero attribute count, and `payload` as
-/// the framed family payload varbytes. That is the canonical encoding of the
-/// container default value with `payload` set.
+/// and the verifier role id ([`VERIFIER_ROLE`]) — and appends `body`
+/// unchanged behind the header.
 ///
-/// The form check reads only the first three header fields, so the family,
-/// purpose, comment, attribute table, and payload stay the business of
-/// whoever produces the container: a producer that writes other ids or other
-/// attributes frames a message this crate accepts the same way. The payload
-/// is the encoded verifier program the provenance-log executor consumes,
-/// as the container redesign assigns it.
+/// The header is the form check's business; the body is the container
+/// producer's. The purpose, the family, the public values, and the
+/// transcript inside `body` are the business of whoever produces the
+/// container and of the executor that runs it, and a caller that writes
+/// other content frames a message this crate accepts the same way.
 #[must_use]
-pub fn verifier_container(payload: &[u8]) -> Vec<u8> {
+pub fn verifier_container(body: &[u8]) -> Vec<u8> {
     let mut container = Vec::from(CONTAINER_SIGIL);
     // the container version tag and the verifier role id
     container.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
     container.extend_from_slice(&Vec::from(Varuint(VERIFIER_ROLE)));
-    // the family id, the purpose id, the empty comment varbytes, and the
-    // zero attribute count
-    container.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
-    // the framed family payload
-    container.extend_from_slice(&Vec::from(Varbytes::new(payload.to_vec())));
+    // the container body: the purpose, the family, the public values, and
+    // the transcript, the business of the container producer
+    container.extend_from_slice(body);
     container
 }
 
@@ -71,10 +65,10 @@ pub fn verifier_container(payload: &[u8]) -> Vec<u8> {
 ///
 /// The check reads the header prefix and rejects everything else
 /// fail-closed. The first varuint decodes to the multiproof-evidence sigil,
-/// the second varuint is the container version tag `64`, and the third
-/// varuint is the verifier role id `0`. Nothing deeper: the family, the
-/// purpose, the comment, the attribute table, and the framed payload are
-/// the container producer's and the executor's business.
+/// the second varuint is the container version tag `65`, and the third
+/// varuint is the verifier role id `0`. Nothing deeper: the body — the
+/// purpose, the family, the public values, and the transcript — is the
+/// container producer's and the executor's business.
 ///
 /// A message that decodes none of the three prefix varuints, or that
 /// carries any other value in a checked field, reports
@@ -108,14 +102,14 @@ pub type EncodedVlad = BaseEncoded<Vlad, DetectedEncoder>;
 /// contains a verifier multiproof container and whose signature is over that container signed
 /// by an ephemeral key pair.
 ///
-/// The message is the container the container redesign defines: it opens with
-/// the `multiproof-evidence` sigil ([`CONTAINER_SIGIL`]), carries the
+/// The message is the container the multiproof redesign defines: it opens
+/// with the `multiproof-evidence` sigil ([`CONTAINER_SIGIL`]), carries the
 /// container version tag ([`CONTAINER_VERSION`]) and the verifier role id
-/// ([`VERIFIER_ROLE`]) in its header, and frames the encoded verifier program
-/// the provenance-log executor consumes as its family payload. The form
-/// check reads the three header fields only; the family, the purpose, the
-/// comment, the attribute table, and the payload are the business of
-/// whoever produces the container and of the executor that runs it.
+/// ([`VERIFIER_ROLE`]) in its header, and frames the container body the
+/// producer writes behind the three-field header. The form check reads the
+/// header fields only; the purpose, the family, the public values, and the
+/// transcript are the business of whoever produces the container and of the
+/// executor that runs it.
 ///
 /// The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are
 /// chosen because they are random and unique enough to be useful identifiers and are also a
@@ -159,7 +153,7 @@ impl Vlad {
     /// the message is not the verifier multiproof container form: the form
     /// check rejects every message whose leading varuint is not the
     /// multiproof-evidence sigil, whose second varuint is not the container
-    /// version tag `64`, and whose third varuint is not the verifier role id
+    /// version tag `65`, and whose third varuint is not the verifier role id
     /// `0`.
     pub fn validate(&self) -> Result<(), Error> {
         // null Multisig is a valid sentinel value
@@ -206,8 +200,8 @@ impl Vlad {
     ///
     /// This is the message the plog uses as its first lock. The plog `Log`
     /// builder seeds the log's first lock from `vlad.message()`, and the
-    /// container's framed payload is the encoded verifier program the
-    /// provenance-log executor consumes.
+    /// body behind the container header carries the purpose, the family,
+    /// the public values, and the transcript the executor runs.
     ///
     /// The returned slice is the `message` field of the inner combined
     /// Multisig. For a non-null Vlad it is the verifier multiproof
@@ -405,8 +399,8 @@ impl Builder {
 /// The ceremony mints the genesis signature pair the container-era genesis
 /// records: leaf 0 signs the canonical genesis verifier container bytes as
 /// the combined identity commit — the returned [`Vlad`] — and leaf 1 signs
-/// the detached genesis authorization message the genesis verifier program
-/// traces. The combined multisig is admissible only as the
+/// the detached genesis authorization message the genesis transcript
+/// checks. The combined multisig is admissible only as the
 /// container-internal identity commit; the authorization signature of
 /// leaf 1 leaves the ceremony detached, so it never embeds a message.
 ///
@@ -509,7 +503,7 @@ mod tests {
     }
 
     /// Helper: a verifier multiproof container message: the header the
-    /// container-form check reads, then a small framed payload
+    /// container-form check reads, then a small container body
     fn test_container_message() -> Vec<u8> {
         verifier_container(&[0x0a, 0x0b, 0x0c])
     }
@@ -531,18 +525,18 @@ mod tests {
         let mut msg = Vec::from(CONTAINER_SIGIL);
         msg.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
         msg.extend_from_slice(&Vec::from(Varuint(1u64)));
-        // family, purpose, comment, attribute count, payload
+        // a stub body: the form check reads the header only
         msg.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00]);
         msg
     }
 
     /// Helper: a container message whose version tag is not the container
-    /// version
-    fn test_unknown_version_message() -> Vec<u8> {
+    /// version, parameterized over the rejected version varuint
+    fn test_wrong_version_message(version: u64) -> Vec<u8> {
         let mut msg = Vec::from(CONTAINER_SIGIL);
-        msg.extend_from_slice(&Vec::from(Varuint(65u64)));
+        msg.extend_from_slice(&Vec::from(Varuint(version)));
         msg.extend_from_slice(&Vec::from(Varuint(VERIFIER_ROLE)));
-        // family, purpose, comment, attribute count, payload
+        // a stub body: the form check reads the header only
         msg.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00]);
         msg
     }
@@ -567,15 +561,18 @@ mod tests {
 
     #[test]
     fn test_verifier_container_frames_the_canonical_header() {
-        // the empty-payload container is the canonical encoding of the
-        // container default value: the eleven documented octets
+        // the header-only container is the three-field header alone: the
+        // multiproof-evidence sigil, the container version varuint, and the
+        // verifier role varuint
         let empty = verifier_container(&[]);
-        assert_eq!(
-            empty,
-            vec![0x81u8, 0x80, 0xc1, 0x06, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-        );
-        // the sigil, the version tag, and the role ride the header prefix
-        assert_eq!(&empty[..6], &test_container_header()[..6]);
+        assert_eq!(empty, vec![0x81u8, 0x80, 0xc1, 0x06, 0x41, 0x00]);
+        assert_eq!(empty, test_container_header());
+
+        // the container producer's body rides behind the header unchanged
+        let body = [0x0au8, 0x0b, 0x0c];
+        let container = verifier_container(&body);
+        assert_eq!(&container[..6], test_container_header().as_slice());
+        assert_eq!(&container[6..], &body[..]);
     }
 
     #[test]
@@ -804,13 +801,26 @@ mod tests {
     }
 
     #[test]
-    fn test_builder_rejects_a_wrong_version() {
+    fn test_builder_rejects_version_64() {
         let mk = test_signing_key();
 
-        // a version tag other than the container version rejects
+        // version 64 is the retired container form the container redesign
+        // replaced: the version check rejects it
         let result = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&test_unknown_version_message())
+            .with_message(&test_wrong_version_message(64))
+            .try_build();
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_builder_rejects_version_66() {
+        let mk = test_signing_key();
+
+        // version 66 is an undefined container version
+        let result = Builder::default()
+            .with_signing_key(&mk)
+            .with_message(&test_wrong_version_message(66))
             .try_build();
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
@@ -917,12 +927,29 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_rejects_a_wrong_version() {
+    fn test_decode_rejects_version_64() {
         let mk = test_signing_key();
         let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but a wrong-version message
+        // sign with combined=true but a retired container version
         let ms = sv
-            .sign(&test_unknown_version_message(), true, None)
+            .sign(&test_wrong_version_message(64), true, None)
+            .unwrap();
+        let mut v = Vec::default();
+        let sigil_bytes: Vec<u8> = SIGIL.into();
+        v.extend_from_slice(&sigil_bytes);
+        let ms_bytes: Vec<u8> = ms.into();
+        v.extend_from_slice(&ms_bytes);
+        let result = Vlad::try_from(v.as_slice());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[test]
+    fn test_decode_rejects_version_66() {
+        let mk = test_signing_key();
+        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
+        // sign with combined=true but an undefined container version
+        let ms = sv
+            .sign(&test_wrong_version_message(66), true, None)
             .unwrap();
         let mut v = Vec::default();
         let sigil_bytes: Vec<u8> = SIGIL.into();
@@ -970,13 +997,10 @@ mod tests {
         decoded.validate().unwrap();
         decoded.verify(&mk).unwrap();
 
-        // 6. the message body is the framed payload alone: the check reads
-        //    the header prefix and nothing deeper
-        assert_eq!(container[6], 0x00); // family
-        assert_eq!(container[7], 0x00); // purpose
-        assert_eq!(container[8], 0x00); // empty comment varbytes
-        assert_eq!(container[9], 0x00); // zero attribute count
-        assert_eq!(&container[10..], &[0x03, 0x0a, 0x0b, 0x0c]); // payload varbytes
+        // 6. the container producer's body rides behind the header
+        //    unchanged: the check reads the header prefix and nothing
+        //    deeper
+        assert_eq!(&container[6..], &[0x0a, 0x0b, 0x0c]);
     }
 
     #[test]
@@ -1100,7 +1124,7 @@ mod tests {
 
     /// Helper: a second container-form message for the detached leaf-1
     /// signature — the same header the form check reads, a different
-    /// framed payload
+    /// container body
     fn test_leaf_1_message() -> Vec<u8> {
         verifier_container(&[0x11, 0x22, 0x33])
     }
@@ -1147,12 +1171,21 @@ mod tests {
     }
 
     #[test]
-    fn test_genesis_ceremony_rejects_a_wrong_version() {
+    fn test_genesis_ceremony_rejects_retired_and_unknown_versions() {
         let mk = ephemeral_depth_1_key();
 
+        // the retired container version rejects
         let result = try_build_genesis_ceremony(
             &mk,
-            &test_unknown_version_message(),
+            &test_wrong_version_message(64),
+            &test_leaf_1_message(),
+        );
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+
+        // an undefined container version rejects
+        let result = try_build_genesis_ceremony(
+            &mk,
+            &test_wrong_version_message(66),
             &test_leaf_1_message(),
         );
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));

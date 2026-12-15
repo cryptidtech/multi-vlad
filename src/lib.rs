@@ -18,17 +18,16 @@
 //! A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message
 //! field holds a verifier multiproof container: the container opens with the
 //! `multiproof-evidence` sigil (`0xd04001`), carries the container version
-//! tag `64` and the verifier role id `0` in its header, and frames the
-//! encoded verifier program the provenance-log executor consumes as its
-//! family payload. The canonical empty-payload verifier container encodes as
-//! the eleven octets `81 80 c1 06 40 00 00 00 00 00 00`. The signature is
-//! over the container bytes, signed by an ephemeral key pair. The `Vlad`
-//! validates that the inner `Multisig` is combined (non-empty message) and
-//! that the message carries the verifier container form. The form check
-//! reads the container sigil, the version tag, and the role id only; the
-//! family, the purpose, the comment, the attribute table, and the framed
-//! payload are the business of whoever produces the container and of the
-//! executor that runs it.
+//! tag `65` and the verifier role id `0` in its header, and frames the
+//! container body the producer writes behind the three-field header. The
+//! header-only verifier container encodes as the six octets
+//! `81 80 c1 06 41 00`. The signature is over the container bytes, signed
+//! by an ephemeral key pair. The `Vlad` validates that the inner `Multisig`
+//! is combined (non-empty message) and that the message carries the
+//! verifier container form. The form check reads the container sigil, the
+//! version tag, and the role id only; the purpose, the family, the public
+//! values, and the transcript are the business of whoever produces the
+//! container and of the executor that runs it.
 //!
 //! The goal is to avoid the anti-pattern of using public keys as identifiers.
 //! Public keys are subject to compromise and rotation, so identifiers derived
@@ -50,8 +49,8 @@
 //!    the ephemeral private key.
 //! 4. Call [`Vlad::validate`] to confirm the inner Multisig is combined and
 //!    the message is the verifier container form.
-//! 5. The plog `Log::verify()` iterator runs the lock containers through the
-//!    multi-proof executor to authorize the genesis entry.
+//! 5. The plog `Log::verify()` run evaluates the lock containers' transcripts
+//!    to authorize the genesis entry.
 //!
 //! ## Quick Start
 //!
@@ -62,8 +61,8 @@
 //! let mk = EncodedMultikey::try_from(
 //!     "fba2480260874657374206b657901012064e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04"
 //! ).unwrap().to_inner();
-//! // a minimal verifier multiproof container: the header the form check
-//! // reads, then the encoded verifier program as the framed payload
+//! // a verifier multiproof container: the header the form check reads,
+//! // then the container body
 //! let msg = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
 //!
 //! let vlad = Builder::default()

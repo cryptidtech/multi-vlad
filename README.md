@@ -11,7 +11,7 @@
 
 Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig` whose message holds a verifier multiproof container and whose signature is over that container, signed by an ephemeral key pair.
 
-A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message field holds a verifier multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`), carries the container version tag `64` and the verifier role id `0` in its header, and frames the encoded verifier program the provenance-log executor consumes as its family payload. The `Vlad` validates that the inner `Multisig` is combined (non-empty message) and that the message carries the verifier container form. The form check reads the container sigil, the version tag, and the role id only; the family, the purpose, the comment, the attribute table, and the framed payload are the business of whoever produces the container and of the executor that runs it.
+A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message field holds a verifier multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`), carries the container version tag `65` and the verifier role id `0` in its header, and frames the container body the producer writes behind the three-field header. The `Vlad` validates that the inner `Multisig` is combined (non-empty message) and that the message carries the verifier container form. The form check reads the container sigil, the version tag, and the role id only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
 
 The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the signature bytes) plus a cryptographic commitment to a validation function (the signed verifier container).
 
@@ -33,11 +33,11 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 
 - `Vlad` newtype over a combined `Multisig`.
 - Builder pattern for `Vlad` from a signing key and a verifier container message.
-- Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil, whose version tag is not `64`, or whose role id is not the verifier role `0`.
+- Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil, whose version tag is not `65`, or whose role id is not the verifier role `0`.
 - Combined-signature validation: rejects detached signatures (empty message).
 - `verify()` against the signing key via `multi-key` and `multi-sig`.
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
-- `verifier_container()`: frames the minimal verifier multiproof container the message carries.
+- `verifier_container()`: frames the container header the form check reads and appends the container body unchanged.
 - Serde integration under the `serde` feature. Human-readable formats give a struct with a `multisig` field; binary formats give the raw bytes.
 
 ## Install
@@ -46,7 +46,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.4"
+multi-vlad = "0.6"
 ```
 
 MSRV: Rust 1.99.
@@ -60,9 +60,9 @@ use multi_key::EncodedMultikey;
 let mk = EncodedMultikey::try_from(
     "fba2480260874657374206b657901012064e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04"
 ).unwrap().to_inner();
-// a minimal verifier multiproof container: the multiproof-evidence sigil,
-// the container version tag, the verifier role, then the framed payload
-let msg = [0x81u8, 0x80, 0xc1, 0x06, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+// a verifier multiproof container: the header the form check reads,
+// then the container body
+let msg = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
 
 let vlad = Builder::default()
     .with_signing_key(&mk)
@@ -110,7 +110,7 @@ The former `bs-multicid` workspace crate contained two types: `Cid` and `Vlad`. 
 - `Cid` needs `multi-hash` for the `Multihash` field.
 - `Vlad` needs `multi-key` and `multi-sig` for the inner `Multisig`.
 
-Splitting the crate lets a downstream crate depend on only the type it needs. One historic consumer, the `wacc` runtime of the earlier releases, needed `Cid` but not `Vlad`, so it pulled in neither `multi-key` nor `multi-sig`. That consumer retired with the wacc archive.
+Splitting the crate lets a downstream crate depend on only the type it needs. One historic consumer of the earlier releases needed `Cid` but not `Vlad`, so it pulled in neither `multi-key` nor `multi-sig`. That consumer retired before the 0.4.0 release.
 
 The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. `Vlad` does not depend on `multi-hash`. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil, the container version tag, and the verifier role id. The executor that runs the lock containers lives in `provenance-log`.
 
