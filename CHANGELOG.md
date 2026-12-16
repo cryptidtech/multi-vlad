@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-15
+
+The container form version 65 release. The VLAD's message is a verifier
+multiproof container under the two-role form of `multi-proof` 0.6.0: a
+three-field six-octet header — the `multiproof-evidence` sigil, the
+container version tag `65`, and the verifier role id — with the
+container body appended unchanged behind it. No compatibility path with
+the 0.5.0 form ships.
+
+### Changed
+
+- **Breaking — the container form version moves to 65.** The header
+  stays the three fields, but the version tag reads `65` and the body
+  passes through unchanged. The 0.5.0 skeleton that
+  `verifier_container` appended — the family id, the purpose id, the
+  empty comment varbytes, the zero attribute count, and the framed
+  family payload varbytes — is gone: the purpose, the family, the
+  public values, and the transcript are body data of the container
+  producer (multi-proof 0.6.0), and a producer frames whatever body the
+  container carries. A 0.5.0 VLAD's message rejects at the version tag,
+  and no re-encoder exists.
+- **The reject rules name the versions.** A message whose second field
+  is a retired version tag or an unknown version tag rejects with the
+  dedicated `VladError` arms, and `try_build_genesis_ceremony` rejects
+  the retired and unknown versions at its container-form gate before
+  any signing state runs.
+- **Dependencies**: `multi-key` 3.2, with `multi-base` 1.1,
+  `multi-codec` 2.0, `multi-sig` 3.0, `multi-trait` 1.1, and
+  `multi-util` 2.0 unchanged.
+
 ## [0.5.0] - 2026-11-29
 
 The genesis ceremony release. The genesis builders of 0.4.0 retire: a
