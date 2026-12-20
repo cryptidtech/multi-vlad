@@ -15,9 +15,9 @@ mod tests {
         EncodedMultikey::try_from(s).unwrap().to_inner()
     }
 
-    /// Helper: a verifier multiproof container message
+    /// Helper: a multiproof container message
     fn test_container_message() -> Vec<u8> {
-        vlad::verifier_container(&[0x0a, 0x0b, 0x0c])
+        vlad::container(&[0x0a, 0x0b, 0x0c])
     }
 
     #[test]

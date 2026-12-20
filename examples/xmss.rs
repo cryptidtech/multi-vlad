@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Build a `Vlad` using an XMSS-SHA2_10_256 post-quantum ephemeral key pair.
 //!
-//! A Vlad is created by signing a verifier multiproof container with an
+//! A Vlad is created by signing a multiproof container with an
 //! ephemeral
 //! key pair. In a real deployment the same ephemeral key is later used to sign
 //! the first provenance-log entry, so the key must be usable for at least two
@@ -32,11 +32,11 @@ fn main() {
         .try_build()
         .unwrap();
 
-    // 2. Frame a verifier multiproof container: the header the form check
+    // 2. Frame a multiproof container: the header the form check
     //    reads, then the container body. A real container is produced by the
     //    log's policy path; the body here stands in for the container
     //    content the producer writes.
-    let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
+    let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
     // 3. Build the Vlad: sign the container with the ephemeral XMSS key
     //    (combined=true).
@@ -49,7 +49,7 @@ fn main() {
     // 4. Validate the Vlad structure: combined signature + container form.
     vlad.validate().unwrap();
 
-    // 5. Extract the verifier multiproof container.
+    // 5. Extract the multiproof container.
     assert_eq!(vlad.message(), &container[..]);
 
     // 6. Verify the signature over the container against the signing key.

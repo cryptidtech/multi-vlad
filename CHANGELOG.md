@@ -5,6 +5,56 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The container form version 66 release. The container header carries two
+checked values now: the `multiproof-evidence` sigil and the container
+version tag `66`. The header reads as the five octets `81 80 c1 06 42`,
+and the container body appends unchanged behind it. The genesis
+ceremony requires the ephemeral key's pool to hold exactly two leaves.
+No compatibility path with the container form version 65 ships.
+
+### Changed
+
+- **Breaking — the container form version moves to 66, and the header
+  loses the role field.** `check_container_form` reads two values: the
+  leading varuint decodes to the `multiproof-evidence` sigil, and the
+  second varuint reads the container version tag `66`. The body stays
+  opaque. `VERIFIER_ROLE` leaves the constants, and `verifier_container`
+  becomes `container`, the framing helper for the two-field header and
+  the opaque body. Container version `65` — the 0.6.0 form — is a
+  retired version: a message whose version field carries `65`, or any
+  unknown version, rejects with `VladError::ContainerForm` as it does
+  today for the retired and unknown versions together.
+- **Breaking — the genesis ceremony requires a pool of exactly two
+  leaves.** The pool preflight rejects a key whose merkle capacity is
+  not exactly two leaves with the new `VladError::PoolNotTwoLeaves`
+  variant before any signature. A key whose pool holds one leaf
+  rejects as it does today: the high-water mark and the leaf guard of
+  the detached signature stay in place.
+- **Packaging.** The `proptest` dev-dependency leaves: no test uses
+  it. The `xmss` cargo feature leaves: it mapped to `multi-key/xmss`,
+  which the `multi-key` dependency's own feature list already enables,
+  so the feature had no effect. `multi-key` keeps its `xmss` feature,
+  and the `examples/xmss.rs` example keeps working. The stale
+  `Cargo.lock.map` artifact leaves the repo.
+
+### Fixed
+
+- The 0.6.0 release notes stated that a retired or an unknown version
+  tag rejects with dedicated `VladError` arms. The code has one arm for
+  both: `VladError::ContainerForm` is the error, and the 0.6.0 release
+  notes now state that.
+- The CI workflow comment named `docs/ci-test-budget.md`, a file this
+  repository does not carry, and described a test list the workflow
+  replaced with `--all-features`. The comment leaves.
+- The `SECURITY.md` stated that the genesis ceremony destroys its
+  ephemeral signing key. The ceremony drops the advanced key state of
+  the ephemeral key after the detached signature and returns no key
+  material: the caller holds the ephemeral key the ceremony takes as
+  its argument and destroys it. The `SECURITY.md` states both sides
+  now, and the README carries the ceremony with the same duty.
+
 ## [0.6.0] - 2026-12-15
 
 The container form version 65 release. The VLAD's message is a verifier
@@ -26,9 +76,10 @@ the 0.5.0 form ships.
   producer (multi-proof 0.6.0), and a producer frames whatever body the
   container carries. A 0.5.0 VLAD's message rejects at the version tag,
   and no re-encoder exists.
-- **The reject rules name the versions.** A message whose second field
-  is a retired version tag or an unknown version tag rejects with the
-  dedicated `VladError` arms, and `try_build_genesis_ceremony` rejects
+- **The version check rejects the retired and the unknown versions.** A
+  message whose second field is a retired version tag or an unknown
+  version tag rejects with `VladError::ContainerForm`, the one named
+  error of the container form, and `try_build_genesis_ceremony` rejects
   the retired and unknown versions at its container-form gate before
   any signing state runs.
 - **Dependencies**: `multi-key` 3.2, with `multi-base` 1.1,

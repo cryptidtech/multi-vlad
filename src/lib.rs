@@ -2,7 +2,7 @@
 //! # multi-vlad
 //!
 //! Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig`
-//! whose message holds a verifier multiproof container and whose signature is
+//! whose message holds a multiproof container and whose signature is
 //! over that container, signed by an ephemeral key pair.
 //!
 //! ## Overview
@@ -16,16 +16,16 @@
 //! ## The `Vlad(Multisig)` Construction
 //!
 //! A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message
-//! field holds a verifier multiproof container: the container opens with the
+//! field holds a multiproof container: the container opens with the
 //! `multiproof-evidence` sigil (`0xd04001`), carries the container version
-//! tag `65` and the verifier role id `0` in its header, and frames the
-//! container body the producer writes behind the three-field header. The
-//! header-only verifier container encodes as the six octets
-//! `81 80 c1 06 41 00`. The signature is over the container bytes, signed
+//! tag `66` in its two-field header, and frames the
+//! container body the producer writes behind the header. The
+//! header-only container encodes as the five octets
+//! `81 80 c1 06 42`. The signature is over the container bytes, signed
 //! by an ephemeral key pair. The `Vlad` validates that the inner `Multisig`
 //! is combined (non-empty message) and that the message carries the
-//! verifier container form. The form check reads the container sigil, the
-//! version tag, and the role id only; the purpose, the family, the public
+//! container form. The form check reads the container sigil and the
+//! version tag only; the purpose, the family, the public
 //! values, and the transcript are the business of whoever produces the
 //! container and of the executor that runs it.
 //!
@@ -33,22 +33,22 @@
 //! Public keys are subject to compromise and rotation, so identifiers derived
 //! from key material become invalid when keys change. A `Vlad` replaces the
 //! public-key identifier with a random identifier (the signature bytes) plus
-//! a cryptographic commitment to a validation function (the signed verifier
-//! container).
+//! a cryptographic commitment to a validation function (the signed
+//! multiproof container).
 //!
 //! ## Plog Verification Flow
 //!
 //! A provenance log (`Log`) uses the Vlad's message as its first lock. The
 //! verification flow is:
 //!
-//! 1. Call [`Vlad::message`] to extract the verifier multiproof container
+//! 1. Call [`Vlad::message`] to extract the multiproof container
 //!    bytes.
 //! 2. The plog builder seeds the log's first lock from `vlad.message()`.
 //! 3. Call [`Vlad::verify`] to check the signature over the container against
 //!    the signing key. This proves the VLAD was created by someone who held
 //!    the ephemeral private key.
 //! 4. Call [`Vlad::validate`] to confirm the inner Multisig is combined and
-//!    the message is the verifier container form.
+//!    the message is the container form.
 //! 5. The plog `Log::verify()` run evaluates the lock containers' transcripts
 //!    to authorize the genesis entry.
 //!
@@ -61,9 +61,9 @@
 //! let mk = EncodedMultikey::try_from(
 //!     "fba2480260874657374206b657901012064e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04"
 //! ).unwrap().to_inner();
-//! // a verifier multiproof container: the header the form check reads,
+//! // a multiproof container: the header the form check reads,
 //! // then the container body
-//! let msg = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
+//! let msg = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 //!
 //! let vlad = Builder::default()
 //!     .with_signing_key(&mk)
@@ -73,7 +73,7 @@
 //!
 //! // validate structure: combined sig + container form
 //! vlad.validate().unwrap();
-//! // extract the verifier multiproof container
+//! // extract the multiproof container
 //! assert_eq!(vlad.message(), &msg[..]);
 //! // verify the signature over the container against the signing key
 //! vlad.verify(&mk).unwrap();
@@ -82,7 +82,6 @@
 //! ## Features
 //!
 //! - **`serde`** (default): Enables plain serde serialization for `Vlad`.
-//! - **`xmss`** (default): Enables XMSS post-quantum signature support via `multi-key`.
 
 #![warn(missing_docs)]
 #![deny(
@@ -105,8 +104,8 @@ pub use error::{Error, VladError};
 /// Vlad content identifier types
 pub mod vlad;
 pub use vlad::{
-    try_build_genesis_ceremony, verifier_container, Builder, EncodedVlad, Vlad, CONTAINER_SIGIL,
-    CONTAINER_VERSION, VERIFIER_ROLE,
+    container, try_build_genesis_ceremony, Builder, EncodedVlad, Vlad, CONTAINER_SIGIL,
+    CONTAINER_VERSION,
 };
 
 /// Serde serialization for Vlad

@@ -58,10 +58,6 @@ jobs:
 
       - name: Run tests
         if: matrix.run-tests
-        # The test list enables every feature except the three slow gates,
-        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
-        # Keep the list in sync with the [features] table. Code Lint above
-        # keeps --all-features, so the gated code stays lint-checked.
         run: |
           cargo +${{ matrix.rust }} test --verbose --all-features --target ${{ matrix.target }}
 
@@ -102,10 +98,6 @@ jobs:
 
       - name: Run tests
         if: matrix.run-tests
-        # The test list enables every feature except the three slow gates,
-        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
-        # Keep the list in sync with the [features] table. Code Lint above
-        # keeps --all-features, so the gated code stays lint-checked.
         run: |
           cargo +${{ matrix.rust }} test --verbose --all-features --target ${{ matrix.target }}
 

@@ -9,11 +9,11 @@
 
 # multi-vlad
 
-Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig` whose message holds a verifier multiproof container and whose signature is over that container, signed by an ephemeral key pair.
+Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig` whose message holds a multiproof container and whose signature is over that container, signed by an ephemeral key pair.
 
-A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message field holds a verifier multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`), carries the container version tag `65` and the verifier role id `0` in its header, and frames the container body the producer writes behind the three-field header. The `Vlad` validates that the inner `Multisig` is combined (non-empty message) and that the message carries the verifier container form. The form check reads the container sigil, the version tag, and the role id only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
+A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message field holds a multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`) and carries the container version tag `66` in its header. The header reads as the five octets `81 80 c1 06 42`, and the container body rides behind it unchanged. The `Vlad` validates that the inner `Multisig` is combined (non-empty message) and that the message carries the container form. The form check reads the container sigil and the version tag only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
 
-The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the signature bytes) plus a cryptographic commitment to a validation function (the signed verifier container).
+The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the signature bytes) plus a cryptographic commitment to a validation function (the signed multiproof container).
 
 This crate contains only the `Vlad` half of the former `bs-multicid` workspace crate. The `Cid` half lives in the standalone `multi-cid` crate. The split lets a downstream crate depend on only the type it needs: `multi-vlad` depends on `multi-key` and `multi-sig` but not on `multi-hash`, which was only required by `Cid`.
 
@@ -22,6 +22,7 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 - [Features](#features)
 - [Install](#install)
 - [Usage](#usage)
+- [The Genesis Ceremony](#the-genesis-ceremony)
 - [Feature Flags](#feature-flags)
 - [The Split from `bs-multicid`](#the-split-from-bs-multicid)
 - [Testing](#testing)
@@ -32,12 +33,13 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 ## Features
 
 - `Vlad` newtype over a combined `Multisig`.
-- Builder pattern for `Vlad` from a signing key and a verifier container message.
-- Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil, whose version tag is not `65`, or whose role id is not the verifier role `0`.
+- Builder pattern for `Vlad` from a signing key and a multiproof container message.
+- Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil or whose version tag is not `66`.
 - Combined-signature validation: rejects detached signatures (empty message).
 - `verify()` against the signing key via `multi-key` and `multi-sig`.
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
-- `verifier_container()`: frames the container header the form check reads and appends the container body unchanged.
+- `container()`: frames the container header the form check reads and appends the container body unchanged.
+- `try_build_genesis_ceremony`: the two-leaf genesis ceremony over one ephemeral key.
 - Serde integration under the `serde` feature. Human-readable formats give a struct with a `multisig` field; binary formats give the raw bytes.
 
 ## Install
@@ -60,9 +62,9 @@ use multi_key::EncodedMultikey;
 let mk = EncodedMultikey::try_from(
     "fba2480260874657374206b657901012064e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04"
 ).unwrap().to_inner();
-// a verifier multiproof container: the header the form check reads,
-// then the container body
-let msg = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
+// a multiproof container: the five-octet header the form check
+// reads, then the container body
+let msg = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
 let vlad = Builder::default()
     .with_signing_key(&mk)
@@ -79,12 +81,50 @@ let decoded = multi_vlad::Vlad::try_from(&bytes[..]).unwrap();
 assert_eq!(vlad, decoded);
 ```
 
+## The Genesis Ceremony
+
+`try_build_genesis_ceremony` mints the genesis signature pair the
+container-era genesis records from one ephemeral key: leaf 0 signs the
+genesis container as the combined identity commit — the `Vlad` — and leaf 1
+signs the detached genesis authorization message the genesis transcript
+checks. The pool of the ephemeral key must hold exactly two leaves, the
+depth-1 merkle tree: a pool of another size rejects with
+`VladError::PoolNotTwoLeaves` before any signature.
+
+```rust
+use multi_vlad::try_build_genesis_ceremony;
+
+// the ephemeral two-leaf merkle-Lamport key: the pool holds exactly
+// the two leaves the ceremony spends
+let ephemeral = multi_key::Builder::new_from_random_bytes_with_depth(
+    multi_codec::Codec::LamportMerkleBlake3256Priv,
+    1,
+    &mut rand::rng(),
+)
+.unwrap()
+.try_build()
+.unwrap();
+
+// the two container-form messages the ceremony signs: the container
+// message for the combined identity commit, and the leaf-1 message
+// for the detached authorization
+let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
+
+let (vlad, authorization) =
+    try_build_genesis_ceremony(&ephemeral, &container, &container).unwrap();
+```
+
+The ceremony consumes both leaves and drops the advanced key state of the
+ephemeral key after the detached signature through the zeroizing
+key-material flow, and it returns no key material. The caller holds the
+ephemeral key the ceremony takes as its argument and must destroy that key
+and the seed it came from.
+
 ## Feature Flags
 
 | Feature | Default | Effect |
 |---|---|---|
 | `serde` | yes | Enables plain serde serialization for `Vlad`. |
-| `xmss` | yes | Enables XMSS post-quantum signature support via `multi-key`. |
 
 ## Examples
 
@@ -112,7 +152,7 @@ The former `bs-multicid` workspace crate contained two types: `Cid` and `Vlad`. 
 
 Splitting the crate lets a downstream crate depend on only the type it needs. One historic consumer of the earlier releases needed `Cid` but not `Vlad`, so it pulled in neither `multi-key` nor `multi-sig`. That consumer retired before the 0.4.0 release.
 
-The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. `Vlad` does not depend on `multi-hash`. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil, the container version tag, and the verifier role id. The executor that runs the lock containers lives in `provenance-log`.
+The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. `Vlad` does not depend on `multi-hash`. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil and the container version tag. The executor that runs the lock containers lives in `provenance-log`.
 
 ## Testing
 

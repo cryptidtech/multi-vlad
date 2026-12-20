@@ -34,17 +34,16 @@ pub enum VladError {
     /// Multisig is not a combined signature (message is empty)
     #[error("Vlad Multisig is not a combined signature")]
     NotCombined,
-    /// The message of a Vlad is not the verifier multiproof container form
+    /// The message of a Vlad is not the multiproof container form
     ///
     /// The form check rejects every message whose leading varuint is not
-    /// the multiproof-evidence sigil (`0xd04001`), whose second varuint is
-    /// not the container version tag `65`, or whose third varuint is not
-    /// the verifier role id `0`. A message that decodes none of the three
-    /// prefix varuints rejects the same way.
+    /// the multiproof-evidence sigil (`0xd04001`) or whose second varuint
+    /// is not the container version tag `66`. A message that decodes too
+    /// little of the two prefix varuints rejects the same way.
     ///
-    /// Rebuild the message from the log's verifier multiproof container and
+    /// Rebuild the message from the log's multiproof container and
     /// build the Vlad again.
-    #[error("a vlad message is not the verifier multiproof container form")]
+    #[error("a vlad message is not the multiproof container form")]
     ContainerForm,
     /// The genesis ceremony's leaf-0 slot is at or below the pool's
     /// high-water mark
@@ -65,6 +64,14 @@ pub enum VladError {
     /// last leaf before the detached authorization signature runs.
     #[error("the genesis signature pool is exhausted before the detached leaf-1 signature")]
     PoolExhausted,
+    /// The genesis ceremony's pool does not hold exactly two leaves
+    ///
+    /// The ceremony spends both leaves of the ephemeral key and drops the
+    /// key state after the detached signature. A pool of another size
+    /// cannot spend exactly both leaves, so the preflight aborts before
+    /// any signature.
+    #[error("the genesis ceremony's pool does not hold exactly two leaves")]
+    PoolNotTwoLeaves,
 }
 
 impl Error {
@@ -111,12 +118,22 @@ mod tests {
     }
 
     #[test]
+    fn test_pool_not_two_leaves_error() {
+        let err = Error::Vlad(VladError::PoolNotTwoLeaves);
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "the genesis ceremony's pool does not hold exactly two leaves"
+        );
+    }
+
+    #[test]
     fn test_container_form_error() {
         let err = Error::Vlad(VladError::ContainerForm);
         assert_eq!(err.kind(), "Vlad");
         assert_eq!(
             err.to_string(),
-            "a vlad message is not the verifier multiproof container form"
+            "a vlad message is not the multiproof container form"
         );
     }
 

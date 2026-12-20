@@ -12,8 +12,7 @@ keywords = ["vlad", "multisig", "provenance", "multiproof", "multiformats"]
 categories = ["cryptography", "encoding"]
 
 [features]
-default = ["serde", "xmss"]
-xmss = ["multi-key/xmss"]
+default = ["serde"]
 
 [dependencies]
 multi-base = { version = "1.1", default-features = false }
@@ -50,7 +49,6 @@ serde = { version = "1.0", default-features = false, features = [
 
 [dev-dependencies]
 criterion = "0.8"
-proptest = "1.12"
 rand = "0.10"
 serde_json = "1.0"
 zeroize = "1.9"

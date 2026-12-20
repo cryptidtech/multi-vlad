@@ -3,7 +3,7 @@
 //! two-leaf genesis ceremony over a merkle-tree Lamport ephemeral key pair.
 //!
 //! The two-leaf genesis ceremony records two signatures from one ephemeral
-//! key: leaf 0 signs the canonical genesis verifier container as the
+//! key: leaf 0 signs the canonical genesis container as the
 //! combined identity commit — the `Vlad` — and leaf 1 signs a detached
 //! genesis authorization message. Merkle-tree Lamport
 //! (`lamport-merkle-blake3-256`) is a stateful hash-based scheme: a tree of
@@ -20,7 +20,7 @@
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey, ViewBuilder};
 use multi_util::CodecInfo as _;
-use multi_vlad::{try_build_genesis_ceremony, verifier_container, Vlad};
+use multi_vlad::{try_build_genesis_ceremony, Vlad};
 
 fn main() {
     // 1. Generate a random depth-1 merkle-Lamport signing key (the ephemeral
@@ -33,13 +33,13 @@ fn main() {
             .try_build()
             .unwrap();
 
-    // 2. Frame the two messages. Leaf 0 signs the canonical genesis verifier
+    // 2. Frame the two messages. Leaf 0 signs the canonical genesis
     //    container as the identity commit; leaf 1 signs the genesis
     //    authorization message the genesis transcript checks. A real
     //    container is produced by the log's policy path; the bodies here
     //    stand in for the container content the producer writes.
-    let container = verifier_container(&[0x0a, 0x0b, 0x0c]);
-    let leaf_1_message = verifier_container(&[0x11, 0x22, 0x33]);
+    let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
+    let leaf_1_message = multi_vlad::container(&[0x11, 0x22, 0x33]);
 
     // 3. Run the two-leaf genesis ceremony. Both messages pass the
     //    container-form gate before any leaf is spent, the pool starts at

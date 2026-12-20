@@ -2,7 +2,7 @@
 //! Build a `Vlad` using an Ed25519 ephemeral key pair.
 //!
 //! This example generates a random Ed25519 multikey, frames a minimal
-//! verifier multiproof container, builds a Vlad, and verifies it.
+//! multiproof container, builds a Vlad, and verifies it.
 
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey};
@@ -17,11 +17,11 @@ fn main() {
         .try_build()
         .unwrap();
 
-    // 2. Frame a verifier multiproof container: the header the form check
+    // 2. Frame a multiproof container: the header the form check
     //    reads, then the container body. A real container is produced by the
     //    log's policy path; the body here stands in for the container
     //    content the producer writes.
-    let container = multi_vlad::verifier_container(&[0x0a, 0x0b, 0x0c]);
+    let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
     // 3. Build the Vlad: sign the container with the ephemeral key
     //    (combined=true).
@@ -34,7 +34,7 @@ fn main() {
     // 4. Validate the Vlad structure: combined signature + container form.
     vlad.validate().unwrap();
 
-    // 5. Extract the verifier multiproof container.
+    // 5. Extract the multiproof container.
     assert_eq!(vlad.message(), &container[..]);
 
     // 6. Verify the signature over the container against the signing key.
