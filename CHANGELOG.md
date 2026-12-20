@@ -5,14 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-19
 
 The container form version 66 release. The container header carries two
 checked values now: the `multiproof-evidence` sigil and the container
 version tag `66`. The header reads as the five octets `81 80 c1 06 42`,
 and the container body appends unchanged behind it. The genesis
 ceremony requires the ephemeral key's pool to hold exactly two leaves.
-No compatibility path with the container form version 65 ships.
+The crate moves to edition 2024. No compatibility path with the
+container form version 65 ships.
 
 ### Changed
 
@@ -32,6 +33,10 @@ No compatibility path with the container form version 65 ships.
   variant before any signature. A key whose pool holds one leaf
   rejects as it does today: the high-water mark and the leaf guard of
   the detached signature stay in place.
+- **Packaging.** The crate moves to edition 2024. The migration
+  changes no code: the 0.6.0 code already compiles under the 2024
+  rules, and the formatter reorders the imports of the files the move
+  touches. No behavior changes with the edition.
 - **Packaging.** The `proptest` dev-dependency leaves: no test uses
   it. The `xmss` cargo feature leaves: it mapped to `multi-key/xmss`,
   which the `multi-key` dependency's own feature list already enables,

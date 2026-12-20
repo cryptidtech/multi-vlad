@@ -20,7 +20,7 @@
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey, ViewBuilder};
 use multi_util::CodecInfo as _;
-use multi_vlad::{try_build_genesis_ceremony, Vlad};
+use multi_vlad::{Vlad, try_build_genesis_ceremony};
 
 fn main() {
     // 1. Generate a random depth-1 merkle-Lamport signing key (the ephemeral
@@ -71,7 +71,9 @@ fn main() {
     assert_eq!(vlad, decoded);
     decoded.verify(&mk).unwrap();
 
-    println!("merkle-Lamport (blake3-256, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed");
+    println!(
+        "merkle-Lamport (blake3-256, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed"
+    );
     println!("  codec:             {:?}", vlad.codec());
     println!("  container bytes:   {}", vlad.message().len());
     println!(

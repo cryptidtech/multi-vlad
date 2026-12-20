@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Performance benchmarks for multi-vlad
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use multi_key::EncodedMultikey;
 use multi_vlad::Builder;
 use std::hint::black_box;

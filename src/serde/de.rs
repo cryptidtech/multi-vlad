@@ -3,8 +3,8 @@ use crate::Vlad;
 use core::fmt;
 use multi_sig::Multisig;
 use serde::{
-    de::{Error, MapAccess, Visitor},
     Deserialize, Deserializer,
+    de::{Error, MapAccess, Visitor},
 };
 
 /// Deserialize instance of [`crate::Vlad`]

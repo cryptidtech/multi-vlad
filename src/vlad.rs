@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::{error::VladError, Error};
+use crate::{Error, error::VladError};
 use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
@@ -484,7 +484,7 @@ fn ensure_leaf_available(mk: &Multikey) -> Result<(), Error> {
 mod tests {
     use super::*;
     use multi_key::EncodedMultikey;
-    use multi_util::{base_name, BaseIter};
+    use multi_util::{BaseIter, base_name};
     use zeroize::Zeroize as _;
 
     /// Helper: returns a deterministic Ed25519 secret key for testing
@@ -1062,11 +1062,13 @@ mod tests {
         assert!(sv3.sign_advance(b"third message", false, None).is_err());
 
         // the stateless sign path never worked for merkle keys
-        assert!(Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .is_err());
+        assert!(
+            Builder::default()
+                .with_signing_key(&mk)
+                .with_message(&msg)
+                .try_build()
+                .is_err()
+        );
     }
 
     #[test]
@@ -1085,11 +1087,13 @@ mod tests {
         mk.attributes
             .insert(multi_key::AttrId::Depth, zeroize::Zeroizing::new(vec![2]));
 
-        assert!(Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .try_build_advance()
-            .is_err());
+        assert!(
+            Builder::default()
+                .with_signing_key(&mk)
+                .with_message(&test_container_message())
+                .try_build_advance()
+                .is_err()
+        );
     }
 
     /// Helper: an ephemeral depth-1 merkle-Lamport key, the two-leaf
