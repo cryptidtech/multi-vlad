@@ -5,6 +5,45 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-21
+
+The two wire forms release. The `multiformats` feature carries the
+multiformats byte form, which the default features kept, and the new
+`vbare` feature adds the sealed VBARE form. The `serde` feature takes
+exactly one wire form.
+
+### Added
+
+- **The sealed VBARE wire form behind the `vbare` feature.** `Vlad::seal`
+  and `Vlad::open` ride the `VbareValue` trait of `multi-util`, the
+  `VladVersioned` envelope of the `schemas/vbare/vlad/v1.bare` schema, the
+  `SCHEMA_VERSION` constant, and `WireError`. One sealed message is the
+  schema version as a little-endian `u16` of two bytes, and then the BARE
+  body. The combined `Multisig` rides as BARE `data` that holds the sealed
+  message of the nested multisig, with its own version header, so one
+  sealed byte string carries two version headers: the header of the vlad
+  schema at the start, and the header of the nested multisig behind the
+  length varuint of the `data`.
+- The `std` feature. The default features are `std`, `serde`, and
+  `multiformats`, and the `vbare` feature turns on `std`.
+
+### Changed
+
+- **The `serde` feature takes exactly one wire form.** A build with
+  `serde` and neither or both of `multiformats` and `vbare` refuses to
+  compile. The binary serde pass carries the bytes of the one wire form
+  the build enables, and it is strict about trailing bytes: one
+  serialized value is one VLAD. The human-readable pass carries the
+  struct of the multisig, the same struct every wire-form build of the
+  same crate version carries.
+- **The multiformats byte conversions and the decode rules moved to
+  `serde::multiformats`.** The `EncodeInto` byte conversions and
+  `TryDecodeFrom` of `Vlad` live there now, behind the `multiformats`
+  feature.
+- **The family dependencies sit at multi-codec 4.1, multi-util 3.0,
+  multi-key 4.0, and multi-sig 4.0**, with their default features off, and
+  their features forwarded through the features of this crate.
+
 ## [0.7.0] - 2026-12-19
 
 The container form version 66 release. The container header carries two

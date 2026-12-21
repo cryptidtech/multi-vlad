@@ -40,7 +40,8 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
 - `container()`: frames the container header the form check reads and appends the container body unchanged.
 - `try_build_genesis_ceremony`: the two-leaf genesis ceremony over one ephemeral key.
-- Serde integration under the `serde` feature. Human-readable formats give a struct with a `multisig` field; binary formats give the raw bytes.
+- Serde integration under the `serde` feature. Human-readable formats give a struct with a `multisig` field; binary formats give the bytes of the one wire form the build enables.
+- The two wire forms of the family: the multiformats byte form under the `multiformats` feature, and the sealed VBARE message under the `vbare` feature — `Vlad::seal` and `Vlad::open`, with the combined `Multisig` riding as BARE `data` that holds the sealed message of the nested multisig, with its own version header. One sealed byte string carries two version headers.
 
 ## Install
 
@@ -48,10 +49,10 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.6"
+multi-vlad = "0.8"
 ```
 
-MSRV: Rust 1.99.
+MSRV: Rust 1.99. The `serde` feature takes exactly one wire form: a build with `serde` and neither or both of `multiformats` and `vbare` refuses to compile.
 
 ## Usage
 
@@ -124,7 +125,13 @@ and the seed it came from.
 
 | Feature | Default | Effect |
 |---|---|---|
-| `serde` | yes | Enables plain serde serialization for `Vlad`. |
+| `std` | yes | Standard library support, forwarded to the family dependencies. |
+| `serde` | yes | Enables plain serde serialization for `Vlad`. Takes exactly one wire form: with neither or both of `multiformats` and `vbare` the build refuses to compile. |
+| `multiformats` | yes | The multiformats wire form in `serde::multiformats`: the byte conversions of `Vlad` and `TryDecodeFrom`. |
+| `vbare` | no | The sealed VBARE wire form in `serde::vbare`: `Vlad::seal` and `Vlad::open`, the `VladVersioned` envelope, `SCHEMA_VERSION`, and `WireError`. Turns on `std`. |
+| `deprecated` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
+| `legacy_chacha20_fallback` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
+| `wasm` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 
 ## Examples
 
