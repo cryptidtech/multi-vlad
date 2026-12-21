@@ -48,7 +48,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.8"
+multi-vlad = "0.9"
 ```
 
 MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `serde` feature enables `multiformats`, and the binary serde pass writes the multiformats wire.
