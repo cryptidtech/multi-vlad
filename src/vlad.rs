@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::{Error, error::VladError};
+use crate::{Error, VladError};
 use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder};
 use multi_sig::Multisig;
-use multi_trait::{EncodeInto, EncodeIntoBuffer, Null, TryDecodeFrom};
+use multi_trait::{Null, TryDecodeFrom};
 use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varuint};
 
 /// the Vlad multicodec sigil
@@ -42,7 +42,7 @@ pub const CONTAINER_VERSION: u64 = 66;
 /// other content frames a message this crate accepts the same way.
 #[must_use]
 pub fn container(body: &[u8]) -> Vec<u8> {
-    let mut container = Vec::from(CONTAINER_SIGIL);
+    let mut container = multi_trait::EncodeInto::encode_into(&u64::from(CONTAINER_SIGIL));
     // the container version tag
     container.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
     // the container body: the purpose, the family, the public values, and
@@ -66,7 +66,9 @@ pub fn container(body: &[u8]) -> Vec<u8> {
 /// [`VladError::ContainerForm`].
 fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
     // the leading varuint names the container sigil
-    let (sigil, ptr) = Codec::try_decode_from(msg).map_err(|_| VladError::ContainerForm)?;
+    let (Varuint(sigil_code), ptr) =
+        Varuint::<u64>::try_decode_from(msg).map_err(|_| VladError::ContainerForm)?;
+    let sigil = Codec::try_from(sigil_code).map_err(|_| VladError::ContainerForm)?;
     if sigil != CONTAINER_SIGIL {
         return Err(VladError::ContainerForm);
     }
@@ -215,58 +217,6 @@ impl EncodingInfo for Vlad {
 
     fn encoding(&self) -> Base {
         Self::preferred_encoding()
-    }
-}
-
-impl From<Vlad> for Vec<u8> {
-    fn from(vlad: Vlad) -> Self {
-        let mut v = Self::default();
-        // add the sigil
-        let sigil_bytes: Self = SIGIL.into();
-        v.extend_from_slice(&sigil_bytes);
-        // add the multisig
-        let ms_bytes: Self = vlad.0.into();
-        v.extend_from_slice(&ms_bytes);
-        v
-    }
-}
-
-impl EncodeInto for Vlad {
-    fn encode_into(&self) -> Vec<u8> {
-        self.clone().into()
-    }
-}
-
-impl EncodeIntoBuffer for Vlad {
-    fn encode_into_buffer(&self, buffer: &mut Vec<u8>) {
-        buffer.extend_from_slice(&self.clone().encode_into());
-    }
-}
-
-impl<'a> TryFrom<&'a [u8]> for Vlad {
-    type Error = Error;
-
-    fn try_from(s: &'a [u8]) -> Result<Self, Self::Error> {
-        let (vlad, _) = Self::try_decode_from(s)?;
-        Ok(vlad)
-    }
-}
-
-impl<'a> TryDecodeFrom<'a> for Vlad {
-    type Error = Error;
-
-    fn try_decode_from(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Self::Error> {
-        // decode the sigil
-        let (sigil, ptr) = Codec::try_decode_from(bytes)?;
-        if sigil != SIGIL {
-            return Err(VladError::MissingSigil.into());
-        }
-        // decode the multisig
-        let (ms, ptr) = Multisig::try_decode_from(ptr)?;
-        let vlad = Self(ms);
-        // validate combined + container form
-        vlad.validate()?;
-        Ok((vlad, ptr))
     }
 }
 
@@ -484,6 +434,8 @@ fn ensure_leaf_available(mk: &Multikey) -> Result<(), Error> {
 mod tests {
     use super::*;
     use multi_key::EncodedMultikey;
+    use multi_trait::EncodeInto as _;
+    #[cfg(feature = "multiformats")]
     use multi_util::{BaseIter, base_name};
     use zeroize::Zeroize as _;
 
@@ -502,7 +454,7 @@ mod tests {
     /// Helper: the container header the form check reads: the
     /// multiproof-evidence sigil and the container version tag
     fn test_container_header() -> Vec<u8> {
-        let mut header = Vec::from(CONTAINER_SIGIL);
+        let mut header = u64::from(CONTAINER_SIGIL).encode_into();
         header.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
         header
     }
@@ -510,7 +462,7 @@ mod tests {
     /// Helper: a container message whose version tag is not the container
     /// version, parameterized over the rejected version varuint
     fn test_wrong_version_message(version: u64) -> Vec<u8> {
-        let mut msg = Vec::from(CONTAINER_SIGIL);
+        let mut msg = u64::from(CONTAINER_SIGIL).encode_into();
         msg.extend_from_slice(&Vec::from(Varuint(version)));
         // a stub body: the form check reads the header only
         msg.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00]);
@@ -520,13 +472,13 @@ mod tests {
     /// Helper: a message whose leading varuint is not the multiproof-evidence
     /// sigil
     fn test_wrong_sigil_message() -> Vec<u8> {
-        Vec::from(Codec::Vlad)
+        u64::from(Codec::Vlad).encode_into()
     }
 
     /// Helper: a message that stops after the sigil varuint, with no version
     /// tag varuint behind it
     fn test_sigil_only_message() -> Vec<u8> {
-        Vec::from(CONTAINER_SIGIL)
+        u64::from(Codec::Vlad).encode_into()
     }
 
     /// Helper: a leading varuint no codec names, so the container-form check
@@ -555,6 +507,7 @@ mod tests {
         assert_eq!(&framed[5..], &body[..]);
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_the_wire_vector_of_the_fixed_test_key() {
         // the fixed test key signs deterministically, so the fixed
@@ -600,6 +553,7 @@ mod tests {
         assert_eq!(Codec::Vlad, vlad.codec());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_binary_roundtrip() {
         let mk = test_signing_key();
@@ -615,6 +569,7 @@ mod tests {
         assert_eq!(vlad, Vlad::try_from(v.as_ref()).unwrap());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_encoded_roundtrip() {
         let mk = test_signing_key();
@@ -630,6 +585,7 @@ mod tests {
         assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_encodings_roundtrip() {
         let mk = test_signing_key();
@@ -652,6 +608,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_signed_vlad() {
         let mk = test_signing_key();
@@ -736,6 +693,7 @@ mod tests {
         assert!(v2.is_null());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_equality() {
         let mk = test_signing_key();
@@ -877,6 +835,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_decode_rejects_detached_multisig() {
         let mk = test_signing_key();
@@ -894,6 +853,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_decode_rejects_a_non_container_message() {
         let mk = test_signing_key();
@@ -910,6 +870,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_decode_rejects_version_65() {
         let mk = test_signing_key();
@@ -927,6 +888,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_decode_rejects_version_67() {
         let mk = test_signing_key();
@@ -974,12 +936,16 @@ mod tests {
         //    signing key
         vlad.verify(&mk).unwrap();
 
-        // 5. round-trip through bytes and re-verify
-        let bytes: Vec<u8> = vlad.clone().into();
-        let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
-        assert_eq!(vlad, decoded);
-        decoded.validate().unwrap();
-        decoded.verify(&mk).unwrap();
+        // 5. round-trip through bytes and re-verify; the round trip rides
+        //    the multiformats byte form of the build
+        #[cfg(feature = "multiformats")]
+        {
+            let bytes: Vec<u8> = vlad.clone().into();
+            let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
+            assert_eq!(vlad, decoded);
+            decoded.validate().unwrap();
+            decoded.verify(&mk).unwrap();
+        }
 
         // 6. the container producer's body rides behind the five-octet
         //    header unchanged: the check reads the header prefix and
@@ -1018,12 +984,16 @@ mod tests {
         vlad.verify(&mk).unwrap();
         vlad.verify(&advanced).unwrap();
 
-        // round-trip through bytes and re-verify with the advanced key
-        let bytes: Vec<u8> = vlad.clone().into();
-        let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
-        assert_eq!(vlad, decoded);
-        decoded.validate().unwrap();
-        decoded.verify(&advanced).unwrap();
+        // round-trip through bytes and re-verify with the advanced key;
+        // the round trip rides the multiformats byte form of the build
+        #[cfg(feature = "multiformats")]
+        {
+            let bytes: Vec<u8> = vlad.clone().into();
+            let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
+            assert_eq!(vlad, decoded);
+            decoded.validate().unwrap();
+            decoded.verify(&advanced).unwrap();
+        }
 
         // the advanced key consumed leaf 0 of the 2-leaf tree
         let mv = ViewBuilder::new(&advanced).merkle_state().build().unwrap();

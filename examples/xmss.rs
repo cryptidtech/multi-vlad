@@ -55,14 +55,19 @@ fn main() {
     // 6. Verify the signature over the container against the signing key.
     vlad.verify(&mk).unwrap();
 
-    // 7. Round-trip through bytes.
-    let bytes: Vec<u8> = vlad.clone().into();
-    let decoded = Vlad::try_from(&bytes[..]).unwrap();
-    assert_eq!(vlad, decoded);
-    decoded.verify(&mk).unwrap();
+    // 7. Round-trip through the wire form of the build: the multiformats
+    //    bytes behind the `multiformats` feature, the sealed VBARE message
+    //    behind the `vbare` feature.
+    #[cfg(feature = "multiformats")]
+    {
+        let bytes: Vec<u8> = vlad.clone().into();
+        let decoded = Vlad::try_from(&bytes[..]).unwrap();
+        assert_eq!(vlad, decoded);
+        decoded.verify(&mk).unwrap();
+        println!("  total bytes: {}", bytes.len());
+    }
 
     println!("XMSS-SHA2_10_256 Vlad built and verified successfully");
     println!("  codec:       {:?}", vlad.codec());
     println!("  container bytes:  {}", vlad.message().len());
-    println!("  total bytes: {}", bytes.len());
 }

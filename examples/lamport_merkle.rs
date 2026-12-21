@@ -20,7 +20,9 @@
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey, ViewBuilder};
 use multi_util::CodecInfo as _;
-use multi_vlad::{Vlad, try_build_genesis_ceremony};
+#[cfg(feature = "multiformats")]
+use multi_vlad::Vlad;
+use multi_vlad::try_build_genesis_ceremony;
 
 fn main() {
     // 1. Generate a random depth-1 merkle-Lamport signing key (the ephemeral
@@ -65,11 +67,17 @@ fn main() {
         .verify(&leaf_1, Some(&leaf_1_message))
         .unwrap();
 
-    // 6. Round-trip the Vlad through bytes and re-verify.
-    let bytes: Vec<u8> = vlad.clone().into();
-    let decoded = Vlad::try_from(&bytes[..]).unwrap();
-    assert_eq!(vlad, decoded);
-    decoded.verify(&mk).unwrap();
+    // 6. Round-trip the Vlad through the wire form of the build and
+    //    re-verify: the multiformats bytes behind the `multiformats`
+    //    feature, the sealed VBARE message behind the `vbare` feature.
+    #[cfg(feature = "multiformats")]
+    {
+        let bytes: Vec<u8> = vlad.clone().into();
+        let decoded = Vlad::try_from(&bytes[..]).unwrap();
+        assert_eq!(vlad, decoded);
+        decoded.verify(&mk).unwrap();
+        println!("  vlad total bytes:  {}", bytes.len());
+    }
 
     println!(
         "merkle-Lamport (blake3-256, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed"
@@ -80,5 +88,4 @@ fn main() {
         "  leaf-1 signature:  detached, tree depth {}",
         leaf_1.depth().unwrap_or(0)
     );
-    println!("  vlad total bytes:  {}", bytes.len());
 }

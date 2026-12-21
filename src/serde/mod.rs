@@ -1,122 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Serde (de)serialization for [`crate::Vlad`]
+//! The wire forms and the serde traits of [`crate::Vlad`]
+//!
+//! Each wire form lives in its own module, behind its own feature:
+//!
+//! - `multiformats` (the `multiformats` feature): the multiformats outer
+//!   wire of a `Vlad` (the sigil varuint, then the multiformats bytes of
+//!   the combined multisig), and with it the `multi-trait` byte
+//!   conversions of the type.
+//! - `vbare` (the `vbare` feature): the sealed VBARE outer wire of a
+//!   `Vlad`, with `Vlad::seal` and `Vlad::open`.
+//!
+//! A build with `multiformats` and `vbare` together carries both wire
+//! forms, but it carries no `serde` form: the `Serialize` and
+//! `Deserialize` impls (the `serde` feature) need exactly one wire form,
+//! so a build with `serde` and neither or both of `multiformats` and
+//! `vbare` does not compile.
+//!
+//! The signature of a `Vlad` covers the message of the combined multisig
+//! in both forms: the multisig rides as BARE `data` that carries the
+//! sealed multisig message, whose body carries the same message bytes the
+//! multiformats form writes, so the signature covers the same bytes in the
+//! decode round trip of each form.
+//!
+//! Binary formats carry the bytes of the one wire form that the build
+//! enables, and human-readable formats carry the name-readable struct of
+//! the type.
+
+#[cfg(all(
+    feature = "serde",
+    not(any(feature = "multiformats", feature = "vbare"))
+))]
+compile_error!(
+    "the `serde` feature needs one wire form: enable the `multiformats` or the `vbare` feature"
+);
+
+#[cfg(all(feature = "serde", feature = "multiformats", feature = "vbare"))]
+compile_error!(
+    "the `serde` feature takes one wire form: enable the `multiformats` or the `vbare` feature, not both"
+);
+
+/// The multiformats wire forms
+#[cfg(feature = "multiformats")]
+pub mod multiformats;
+
+/// The sealed VBARE wire forms
+#[cfg(feature = "vbare")]
+pub mod vbare;
+
+#[cfg(all(feature = "serde", feature = "multiformats", not(feature = "vbare")))]
+use self::multiformats as wire;
+
+#[cfg(all(feature = "serde", feature = "vbare", not(feature = "multiformats")))]
+use self::vbare as wire;
+
+#[cfg(all(feature = "serde", any(feature = "multiformats", feature = "vbare")))]
 mod de;
+
+#[cfg(all(feature = "serde", any(feature = "multiformats", feature = "vbare")))]
 mod ser;
-
-#[cfg(test)]
-mod tests {
-    use crate::vlad;
-    use multi_key::{EncodedMultikey, Multikey};
-    use multi_trait::Null;
-
-    /// Helper: returns a deterministic Ed25519 secret key for testing
-    fn test_signing_key() -> Multikey {
-        let s = "fba2480260874657374206b657901012064e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04";
-        EncodedMultikey::try_from(s).unwrap().to_inner()
-    }
-
-    /// Helper: a multiproof container message
-    fn test_container_message() -> Vec<u8> {
-        vlad::container(&[0x0a, 0x0b, 0x0c])
-    }
-
-    #[test]
-    fn test_vlad_serde_encoded_string() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = vlad::Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build_encoded()
-            .unwrap();
-
-        // roundtrip: encode to string, decode back, compare
-        let s = vlad.to_string();
-        let decoded = vlad::EncodedVlad::try_from(s.as_str()).unwrap();
-        assert_eq!(vlad, decoded);
-    }
-
-    #[test]
-    fn test_vlad_serde_json() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = vlad::Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
-        // roundtrip through JSON
-        let s = serde_json::to_string(&vlad).unwrap();
-        let deserialized: vlad::Vlad = serde_json::from_str(&s).unwrap();
-        assert_eq!(vlad, deserialized);
-
-        // verify the JSON structure contains "multisig" field
-        let json: serde_json::Value = serde_json::from_str(&s).unwrap();
-        assert!(
-            json.get("multisig").is_some(),
-            "JSON should have 'multisig' field"
-        );
-    }
-
-    #[test]
-    fn test_null_vlad_serde_compact() {
-        let v = vlad::Vlad::null();
-        // roundtrip through binary serialization
-        let bytes: Vec<u8> = v.clone().into();
-        let deserialized = vlad::Vlad::try_from(bytes.as_ref()).unwrap();
-        assert_eq!(v, deserialized);
-    }
-
-    #[test]
-    fn test_null_vlad_serde_readable() {
-        let v = vlad::Vlad::null();
-        // roundtrip through JSON (human-readable)
-        let s = serde_json::to_string(&v).unwrap();
-        let deserialized: vlad::Vlad = serde_json::from_str(&s).unwrap();
-        assert_eq!(v, deserialized);
-
-        // verify the JSON structure
-        let json: serde_json::Value = serde_json::from_str(&s).unwrap();
-        assert!(
-            json.get("multisig").is_some(),
-            "null Vlad JSON should have 'multisig' field"
-        );
-    }
-
-    #[test]
-    fn test_encoded_null_vlad_serde_readable() {
-        let v: vlad::EncodedVlad = vlad::Vlad::null().into();
-        // roundtrip through encoded string
-        let s = v.to_string();
-        let decoded = vlad::EncodedVlad::try_from(s.as_str()).unwrap();
-        assert_eq!(v, decoded);
-    }
-
-    #[test]
-    fn test_vlad_serde_verify_after_roundtrip() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = vlad::Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
-        // verify original
-        vlad.verify(&mk).unwrap();
-
-        // roundtrip through JSON and verify again
-        let s = serde_json::to_string(&vlad).unwrap();
-        let deserialized: vlad::Vlad = serde_json::from_str(&s).unwrap();
-        deserialized.verify(&mk).unwrap();
-
-        // roundtrip through binary serialization and verify again
-        let bytes: Vec<u8> = vlad.into();
-        let deserialized = vlad::Vlad::try_from(bytes.as_ref()).unwrap();
-        deserialized.verify(&mk).unwrap();
-    }
-}

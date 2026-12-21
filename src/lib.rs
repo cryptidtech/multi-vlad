@@ -13,6 +13,27 @@
 //! `multi-vlad` depends on `multi-key` and `multi-sig` but not on `multi-hash`,
 //! which was only required by `Cid`.
 //!
+//! ## The Two Wire Forms
+//!
+//! The crate carries the two wire forms of the family, as multi-codec 4.1,
+//! multi-util 3.0, multi-hash 5.0, multi-sig 4.0, and multi-key 4.0 do:
+//!
+//! - The `multiformats` feature gives the multiformats bytes of a `Vlad`
+//!   (the Vlad sigil varuint, then the multiformats bytes of the combined
+//!   multisig) in `serde::multiformats`, with the `EncodeInto` byte
+//!   conversions and `TryDecodeFrom`.
+//! - The `vbare` feature gives the sealed VBARE message of the
+//!   `schemas/vbare/vlad/v1.bare` schema in `serde::vbare`: `Vlad::seal`
+//!   and `Vlad::open`. The body of the schema carries one BARE `data`,
+//!   and that `data` carries the sealed message of the nested
+//!   `Multisig`, with the version header of the multisig schema, so one
+//!   sealed byte string carries two version headers: the envelope header
+//!   of the VLAD schema, and the header of the nested multisig.
+//!
+//! The `serde` feature takes exactly one wire form, so a build with
+//! `serde` and none or both of `multiformats` and `vbare` does not
+//! compile.
+//!
 //! ## The `Vlad(Multisig)` Construction
 //!
 //! A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message
@@ -28,6 +49,17 @@
 //! version tag only; the purpose, the family, the public
 //! values, and the transcript are the business of whoever produces the
 //! container and of the executor that runs it.
+//!
+//! The `Vlad` message signs the bytes of the active form: the signature
+//! covers the message bytes the encoder of the build's one wire form
+//! carries. In a build with both forms the message bytes ride unchanged in
+//! both outer wires (the body of the sealed multisig carries the same
+//! message bytes the multiformats form writes), so the signature covers
+//! the same bytes in the decode round trip of each form, and the same
+//! `Vlad` value carries the same bytes in one form in every build that has
+//! that form. A caller that writes a signature over one form's message
+//! bytes cannot read that signature through the other form's message
+//! bytes: each form's bytes verify over their own decode round trip.
 //!
 //! The goal is to avoid the anti-pattern of using public keys as identifiers.
 //! Public keys are subject to compromise and rotation, so identifiers derived
@@ -81,7 +113,23 @@
 //!
 //! ## Features
 //!
-//! - **`serde`** (default): Enables plain serde serialization for `Vlad`.
+//! - **`std`** (default): Standard library support, forwarded to the family
+//!   dependencies. The `vbare` feature turns it on.
+//! - **`serde`** (default): Enables plain serde serialization for `Vlad`. The
+//!   traits need exactly one wire form: a build with `serde` and none or both
+//!   of `multiformats` and `vbare` does not compile.
+//! - **`multiformats`** (default): The multiformats wire form in
+//!   `serde::multiformats`, including the `EncodeInto` byte conversions and
+//!   `TryDecodeFrom`.
+//! - **`vbare`**: The sealed VBARE wire form in `serde::vbare`: `Vlad::seal`
+//!   and `Vlad::open` through the `multi-util` `VbareValue` trait, the
+//!   `VladVersioned` envelope of the `vlad/v1.bare` schema, the
+//!   `SCHEMA_VERSION` constant, and `WireError`. It turns on `std`. Turn off
+//!   the default features of the family crates and enable their `vbare`
+//!   feature, the way this feature forwards it here.
+//! - **`deprecated`**, **`legacy_chacha20_fallback`**, **`wasm`**: Names the
+//!   shared family CI workflow test step carries. No code of this crate
+//!   gates on them yet.
 
 #![warn(missing_docs)]
 #![deny(
@@ -108,8 +156,7 @@ pub use vlad::{
     try_build_genesis_ceremony,
 };
 
-/// Serde serialization for Vlad
-#[cfg(feature = "serde")]
+/// The wire forms and the serde traits of the crate
 pub mod serde;
 
 /// Commonly used items
