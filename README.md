@@ -54,6 +54,15 @@ multi-vlad = "0.8"
 
 MSRV: Rust 1.99. The `serde` feature takes exactly one wire form: a build with `serde` and neither or both of `multiformats` and `vbare` refuses to compile.
 
+To use serde over the sealed VBARE form, turn off the default features — of this crate AND of the family crates `multi-codec`, `multi-util`, `multi-key`, and `multi-sig` — and enable `vbare`:
+
+```toml
+[dependencies]
+multi-vlad = { version = "0.8", default-features = false, features = ["std", "serde", "vbare"] }
+```
+
+A build selects one wire form for the whole dependency graph: the features of the crate forward through the family crates, and the resolver unifies them across the graph, so every crate of the graph must ride the same form. The family defaults off keeps all crates' forms unified on the sealed side. The `serde` feature still takes exactly one wire form. The default build rides `multiformats`, and the default serde writes the multiformats wire.
+
 ## Usage
 
 ```rust
