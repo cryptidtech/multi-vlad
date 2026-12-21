@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+/// The error type of the sealed VBARE form, present with the `vbare`
+/// feature
+#[cfg(feature = "vbare")]
+pub use crate::serde::vbare::WireError;
+
 /// Errors created by this library
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -16,13 +21,17 @@ pub enum Error {
     /// Vlad error
     #[error(transparent)]
     Vlad(#[from] VladError),
+    /// A sealed VBARE wire error
+    #[cfg(feature = "vbare")]
+    #[error(transparent)]
+    Wire(#[from] WireError),
 }
 
 /// Vlad Errors created by this library
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VladError {
-    /// Missing sigil 0x07
+    /// Missing sigil 0x1207
     #[error("Missing Vlad sigil")]
     MissingSigil,
     /// Missing signing key
@@ -34,31 +43,44 @@ pub enum VladError {
     /// Multisig is not a combined signature (message is empty)
     #[error("Vlad Multisig is not a combined signature")]
     NotCombined,
-    /// Message does not contain valid WASM binary (missing \0asm magic)
-    #[error("Vlad message is not valid WASM binary")]
-    InvalidWasm,
-    /// The message of a Vlad passes the `\0asm` magic check but is not the
-    /// WASM component form of a first-lock script: the version byte that
-    /// follows the magic is not the `0x0d` component version byte
+    /// The message of a Vlad is not the multiproof container form
     ///
-    /// Rebuild the message from the log's component-form first-lock script
-    /// and build the Vlad again.
-    #[error("a vlad message is not the component form")]
-    ScriptForm,
-    /// A genesis Vlad's first-lock WASM does not carry the multiproof
-    /// verifier form of the root lock script mandate
+    /// The form check rejects every message whose leading varuint is not
+    /// the multiproof-evidence sigil (`0xd04001`) or whose second varuint
+    /// is not the container version tag `66`. A message that decodes too
+    /// little of the two prefix varuints rejects the same way.
     ///
-    /// A multiproof-era genesis installs the root pattern: the root key path
-    /// carries exactly one multiproof verifier script, which is a WASM
-    /// component. The log-foot genesis authorizes its foot entry under the
-    /// VLAD first lock, so the genesis Vlad's message is that root lock
-    /// script and must be the component form.
+    /// Rebuild the message from the log's multiproof container and
+    /// build the Vlad again.
+    #[error("a vlad message is not the multiproof container form")]
+    ContainerForm,
+    /// The genesis ceremony's leaf-0 slot is at or below the pool's
+    /// high-water mark
     ///
-    /// The parse and builder paths now report [`VladError::ScriptForm`] for
-    /// a message that misses the component form. This variant stays
-    /// reserved for the genesis first-lock duty.
-    #[error("genesis Vlad first-lock WASM does not carry the multiproof verifier component form of the root pattern")]
-    RootPattern,
+    /// The genesis ceremony consumes both leaves of the ephemeral
+    /// depth-1 key from leaf 0. A key whose next index sits above zero
+    /// already consumed the leaf the ceremony signs first: its leaf-0
+    /// slot is at or below the high-water mark, and the ceremony aborts
+    /// before any signature.
+    #[error("the genesis ceremony's leaf-0 slot is at or below the pool's high-water mark")]
+    LeafBelowHighWater,
+    /// The genesis signature pool is exhausted before the detached
+    /// leaf-1 signature
+    ///
+    /// The ceremony's first consumption leaves the pool without a leaf
+    /// for the second one. A balanced depth-1 pool never reaches this:
+    /// the guard is the fail-closed defense for a pool that spends its
+    /// last leaf before the detached authorization signature runs.
+    #[error("the genesis signature pool is exhausted before the detached leaf-1 signature")]
+    PoolExhausted,
+    /// The genesis ceremony's pool does not hold exactly two leaves
+    ///
+    /// The ceremony spends both leaves of the ephemeral key and drops the
+    /// key state after the detached signature. A pool of another size
+    /// cannot spend exactly both leaves, so the preflight aborts before
+    /// any signature.
+    #[error("the genesis ceremony's pool does not hold exactly two leaves")]
+    PoolNotTwoLeaves,
 }
 
 impl Error {
@@ -70,6 +92,8 @@ impl Error {
             Self::Multikey(_) => "Multikey",
             Self::Multisig(_) => "Multisig",
             Self::Vlad(_) => "Vlad",
+            #[cfg(feature = "vbare")]
+            Self::Wire(_) => "Wire",
         }
     }
 }
@@ -85,20 +109,43 @@ mod tests {
     }
 
     #[test]
-    fn test_root_pattern_error() {
-        let err = Error::Vlad(VladError::RootPattern);
+    fn test_leaf_below_high_water_error() {
+        let err = Error::Vlad(VladError::LeafBelowHighWater);
         assert_eq!(err.kind(), "Vlad");
         assert_eq!(
             err.to_string(),
-            "genesis Vlad first-lock WASM does not carry the multiproof verifier component form of the root pattern"
+            "the genesis ceremony's leaf-0 slot is at or below the pool's high-water mark"
         );
     }
 
     #[test]
-    fn test_script_form_error() {
-        let err = Error::Vlad(VladError::ScriptForm);
+    fn test_pool_exhausted_error() {
+        let err = Error::Vlad(VladError::PoolExhausted);
         assert_eq!(err.kind(), "Vlad");
-        assert_eq!(err.to_string(), "a vlad message is not the component form");
+        assert_eq!(
+            err.to_string(),
+            "the genesis signature pool is exhausted before the detached leaf-1 signature"
+        );
+    }
+
+    #[test]
+    fn test_pool_not_two_leaves_error() {
+        let err = Error::Vlad(VladError::PoolNotTwoLeaves);
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "the genesis ceremony's pool does not hold exactly two leaves"
+        );
+    }
+
+    #[test]
+    fn test_container_form_error() {
+        let err = Error::Vlad(VladError::ContainerForm);
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a vlad message is not the multiproof container form"
+        );
     }
 
     #[test]

@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The serde `Deserialize` impl of [`crate::Vlad`]
+//!
+//! Binary formats carry the bytes of the one wire form that the build
+//! enables: the multiformats bytes under the `multiformats` feature, and
+//! the sealed VBARE message under the `vbare` feature. The
+//! human-readable forms carry the name-readable struct of the type.
+
 use crate::Vlad;
 use core::fmt;
 use multi_sig::Multisig;
 use serde::{
-    de::{Error, MapAccess, Visitor},
     Deserialize, Deserializer,
+    de::{Error, MapAccess, Visitor},
 };
 
 /// Deserialize instance of [`crate::Vlad`]
@@ -56,8 +63,30 @@ impl<'de> Deserialize<'de> for Vlad {
         if deserializer.is_human_readable() {
             deserializer.deserialize_struct(crate::vlad::SIGIL.as_str(), FIELDS, VladVisitor)
         } else {
-            let b: &'de [u8] = Deserialize::deserialize(deserializer)?;
-            Ok(Self::try_from(b).map_err(|e| Error::custom(e.to_string()))?)
+            // `deserialize_byte_buf` with a visitor that accepts both borrowed
+            // and owned bytes works with `serde_test` (BorrowedBytes) and
+            // reader-based decoders (owned) alike, such as `postcard`. Both
+            // paths decode straight from the input bytes of the one wire
+            // form of the build.
+            struct ByteBufVisitor;
+
+            impl Visitor<'_> for ByteBufVisitor {
+                type Value = Vlad;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("byte buffer")
+                }
+
+                fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    super::wire::from_wire(v).map_err(|e| E::custom(e.to_string()))
+                }
+
+                fn visit_byte_buf<E: Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                    self.visit_bytes(v.as_slice())
+                }
+            }
+
+            deserializer.deserialize_byte_buf(ByteBufVisitor)
         }
     }
 }

@@ -5,26 +5,251 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-26
+## [0.8.0] - 2026-12-21
+
+The two wire forms release. The `multiformats` feature carries the
+multiformats byte form, which the default features kept, and the new
+`vbare` feature adds the sealed VBARE form. The `serde` feature takes
+exactly one wire form.
 
 ### Added
 
-- Genesis builders for the log-foot genesis: `Builder::try_build_genesis`, `try_build_genesis_advance`, `try_build_genesis_encoded`, and `try_build_genesis_advance_encoded`. A log-foot genesis authorizes the log's first entry under the VLAD first lock, and that first lock is the root key path's lock script of the genesis install, so the genesis Vlad's message must carry the multiproof verifier WASM component form. The shared duty checks the message before the signing state (a missing message reports the same `VladError::MissingMessage` the build path reports) and then builds through the matching plain builder: the advance variants return the advanced key state for persistence, exactly like `try_build_advance`.
-- Two `VladError` variants. `ScriptForm` rejects a message that passes the `\0asm` magic check but is not the component form. `RootPattern` is reserved for the genesis first-lock duty: the genesis Vlad's message must carry the multiproof verifier component form of the root pattern. Both report the `"Vlad"` kind from `Error::kind()`.
+- **The sealed VBARE wire form behind the `vbare` feature.** `Vlad::seal`
+  and `Vlad::open` ride the `VbareValue` trait of `multi-util`, the
+  `VladVersioned` envelope of the `schemas/vbare/vlad/v1.bare` schema, the
+  `SCHEMA_VERSION` constant, and `WireError`. One sealed message is the
+  schema version as a little-endian `u16` of two bytes, and then the BARE
+  body. The combined `Multisig` rides as BARE `data` that holds the sealed
+  message of the nested multisig, with its own version header, so one
+  sealed byte string carries two version headers: the header of the vlad
+  schema at the start, and the header of the nested multisig behind the
+  length varuint of the `data`.
+- The `std` feature. The default features are `std`, `serde`, and
+  `multiformats`, and the `vbare` feature turns on `std`.
 
 ### Changed
 
-- Enforced the WASM component form for a Vlad message across `Vlad::validate` and every builder path (`try_build`, `try_build_advance`, and the encoded and genesis variants). A message must now carry the `\0asm` magic followed by the `0x0d` binary-component version byte; the former rule accepted any `\0asm` binary. A message shorter than the magic, or missing the magic, reports `VladError::InvalidWasm` as before. A message that stops after the magic, or that carries any other value in the version byte, reports `VladError::ScriptForm`. This breaks callers that pass a core-module form message (magic + `0x01`): rebuild the message from the component-form first-lock script and build the Vlad again. The decode and deserialize paths reject through the same check via `Vlad::validate`. The doc comments, README, and examples now use the component form.
-- Updated the `multi-*` dependencies to their next-generation crates.io releases: `multi-codec` 1.6 → 2.0, `multi-key` 2.2 → 3.1, `multi-sig` 1.6 → 3.0, `multi-util` 1.2 → 2.0. The `Multikey` returned by the advance builders and consumed by `Vlad::verify` now carries the `multi-key` 3.x type, so downstream callers that name `Multikey` directly follow the major bumps.
+- **The `serde` feature takes exactly one wire form.** A build with
+  `serde` and neither or both of `multiformats` and `vbare` refuses to
+  compile. The binary serde pass carries the bytes of the one wire form
+  the build enables, and it is strict about trailing bytes: one
+  serialized value is one VLAD. The human-readable pass carries the
+  struct of the multisig, the same struct every wire-form build of the
+  same crate version carries.
+- **The multiformats byte conversions and the decode rules moved to
+  `serde::multiformats`.** The `EncodeInto` byte conversions and
+  `TryDecodeFrom` of `Vlad` live there now, behind the `multiformats`
+  feature.
+- **The family dependencies sit at multi-codec 4.1, multi-util 3.0,
+  multi-key 4.0, and multi-sig 4.0**, with their default features off, and
+  their features forwarded through the features of this crate.
+
+## [0.7.0] - 2026-12-19
+
+The container form version 66 release. The container header carries two
+checked values now: the `multiproof-evidence` sigil and the container
+version tag `66`. The header reads as the five octets `81 80 c1 06 42`,
+and the container body appends unchanged behind it. The genesis
+ceremony requires the ephemeral key's pool to hold exactly two leaves.
+The crate moves to edition 2024. No compatibility path with the
+container form version 65 ships.
+
+### Changed
+
+- **Breaking — the container form version moves to 66, and the header
+  loses the role field.** `check_container_form` reads two values: the
+  leading varuint decodes to the `multiproof-evidence` sigil, and the
+  second varuint reads the container version tag `66`. The body stays
+  opaque. `VERIFIER_ROLE` leaves the constants, and `verifier_container`
+  becomes `container`, the framing helper for the two-field header and
+  the opaque body. Container version `65` — the 0.6.0 form — is a
+  retired version: a message whose version field carries `65`, or any
+  unknown version, rejects with `VladError::ContainerForm` as it does
+  today for the retired and unknown versions together.
+- **Breaking — the genesis ceremony requires a pool of exactly two
+  leaves.** The pool preflight rejects a key whose merkle capacity is
+  not exactly two leaves with the new `VladError::PoolNotTwoLeaves`
+  variant before any signature. A key whose pool holds one leaf
+  rejects as it does today: the high-water mark and the leaf guard of
+  the detached signature stay in place.
+- **Packaging.** The crate moves to edition 2024. The migration
+  changes no code: the 0.6.0 code already compiles under the 2024
+  rules, and the formatter reorders the imports of the files the move
+  touches. No behavior changes with the edition.
+- **Packaging.** The `proptest` dev-dependency leaves: no test uses
+  it. The `xmss` cargo feature leaves: it mapped to `multi-key/xmss`,
+  which the `multi-key` dependency's own feature list already enables,
+  so the feature had no effect. `multi-key` keeps its `xmss` feature,
+  and the `examples/xmss.rs` example keeps working. The stale
+  `Cargo.lock.map` artifact leaves the repo.
+
+### Fixed
+
+- The 0.6.0 release notes stated that a retired or an unknown version
+  tag rejects with dedicated `VladError` arms. The code has one arm for
+  both: `VladError::ContainerForm` is the error, and the 0.6.0 release
+  notes now state that.
+- The CI workflow comment named `docs/ci-test-budget.md`, a file this
+  repository does not carry, and described a test list the workflow
+  replaced with `--all-features`. The comment leaves.
+- The `SECURITY.md` stated that the genesis ceremony destroys its
+  ephemeral signing key. The ceremony drops the advanced key state of
+  the ephemeral key after the detached signature and returns no key
+  material: the caller holds the ephemeral key the ceremony takes as
+  its argument and destroys it. The `SECURITY.md` states both sides
+  now, and the README carries the ceremony with the same duty.
+
+## [0.6.0] - 2026-12-15
+
+The container form version 65 release. The VLAD's message is a verifier
+multiproof container under the two-role form of `multi-proof` 0.6.0: a
+three-field six-octet header — the `multiproof-evidence` sigil, the
+container version tag `65`, and the verifier role id — with the
+container body appended unchanged behind it. No compatibility path with
+the 0.5.0 form ships.
+
+### Changed
+
+- **Breaking — the container form version moves to 65.** The header
+  stays the three fields, but the version tag reads `65` and the body
+  passes through unchanged. The 0.5.0 skeleton that
+  `verifier_container` appended — the family id, the purpose id, the
+  empty comment varbytes, the zero attribute count, and the framed
+  family payload varbytes — is gone: the purpose, the family, the
+  public values, and the transcript are body data of the container
+  producer (multi-proof 0.6.0), and a producer frames whatever body the
+  container carries. A 0.5.0 VLAD's message rejects at the version tag,
+  and no re-encoder exists.
+- **The version check rejects the retired and the unknown versions.** A
+  message whose second field is a retired version tag or an unknown
+  version tag rejects with `VladError::ContainerForm`, the one named
+  error of the container form, and `try_build_genesis_ceremony` rejects
+  the retired and unknown versions at its container-form gate before
+  any signing state runs.
+- **Dependencies**: `multi-key` 3.2, with `multi-base` 1.1,
+  `multi-codec` 2.0, `multi-sig` 3.0, `multi-trait` 1.1, and
+  `multi-util` 2.0 unchanged.
+
+## [0.5.0] - 2026-11-29
+
+The genesis ceremony release. The genesis builders of 0.4.0 retire: a
+builder method cannot model a two-leaf ceremony that destroys its own
+key, so the ceremony becomes a free-function construction. No
+compatibility path with the 0.4.0 genesis builders ships.
+
+### Added
+
+- `try_build_genesis_ceremony(mk, container_message, leaf_1_message)`.
+  The ceremony mints the genesis Vlad of the container-era genesis and
+  the detached genesis authorization signature from one ephemeral
+  two-leaf key in one call: leaf 0 signs the genesis container's
+  canonical verifier bytes combined (the VLAD carries the combined
+  identity commit), leaf 1 signs the second message detached, and the
+  advanced state drops after the second signature — the ceremony
+  returns no key, and no later signature of the same key exists. Both
+  messages gate through the container-form check before any signing
+  state runs. The pool preflight aborts with
+  `VladError::LeafBelowHighWater` when the key's next index sits above
+  zero — the ceremony starts at leaf 0 — and `VladError::PoolExhausted`
+  when the last leaf is gone before the detached signature. The
+  Zeroizing key-material flow drops the spent pool out of scope.
+
+### Removed
+
+- **Breaking — the genesis builder methods.** `try_build_genesis`,
+  `try_build_genesis_advance`, `try_build_genesis_encoded`, and
+  `try_build_genesis_advance_encoded` leave the `Builder`. The
+  `VladError::RootPattern` variant leaves with them: the log-foot
+  genesis pattern they guarded has no successor in the ceremony class,
+  and the ceremony takes the caller's container messages verbatim.
+- **Breaking — the error variants.** `LeafBelowHighWater` and
+  `PoolExhausted` join `VladError` as the ceremony's leaf-budget
+  errors.
+
+### Changed
+
+- The `examples/lamport_merkle.rs` example and the crate docs follow
+  the ceremony construction.
+
+## [0.4.0] - 2026-11-26
+
+The verifier-container release. The VLAD message becomes the verifier
+multiproof container of the `multi-proof` 0.4.0 container redesign, the
+WASM message forms leave, the serde surface drops its last CBOR
+plumbing, and the dependency graph moves to the next-generation
+`multi-*` releases after the post-quantum hardening.
+
+### Added
+
+- Genesis builders for the log-foot genesis: `Builder::try_build_genesis`,
+  `try_build_genesis_advance`, `try_build_genesis_encoded`, and
+  `try_build_genesis_advance_encoded`. A log-foot genesis authorizes the
+  log's first entry under the VLAD first lock, and that first lock is the
+  root key path's verifier container of the genesis install, so the
+  genesis Vlad's message carries the verifier multiproof container form
+  of the root pattern. The shared duty checks the message before the
+  signing state (a missing message reports the same
+  `VladError::MissingMessage` the build path reports) and then builds
+  through the matching plain builder: the advance variants return the
+  advanced key state for persistence, exactly like `try_build_advance`.
+- `multi_vlad::verifier_container(payload)`. It frames the minimal
+  verifier container: the `multiproof-evidence` sigil (`0xd04001`, the
+  varuint `81 80 c1 06`), the container version tag `64`, the verifier
+  role id `0`, and the framed payload. The canonical empty-payload form
+  encodes as the eleven octets `81 80 c1 06 40 00 00 00 00 00 00`.
+
+### Changed
+
+- The VLAD message is now the verifier multiproof container the
+  multi-proof 0.4.0 container redesign defines. The message opens with
+  the `multiproof-evidence` multicodec sigil (`0xd04001`, the varuint
+  `0x81 0x80 0xc1 0x06`), carries the container version tag `64` and the
+  verifier role id `0` behind it, and frames the encoded verifier program
+  the provenance-log executor consumes as its family payload. The
+  `check_component_form` function is replaced by `check_container_form`,
+  which reads the three header fields only: a message whose leading
+  varuint, whose version tag, or whose role id is anything else rejects
+  at `Vlad::validate`, at `Vlad::try_decode_from`, and at every builder
+  path (`try_build`, `try_build_advance`, and the encoded and genesis
+  variants). The family, purpose, comment, attribute table, and payload
+  are the container producer's business and are not checked.
+- The WASM message forms reject. The 0.3.0 rule accepted any `\0asm`
+  message; this release reads no WASM at all. VLADs built with the WASM
+  component message form (the `\0asm` magic and the `0x0d` component
+  version byte) reject at build and verify with
+  `VladError::ContainerForm`. Rebuild the message as the verifier
+  multiproof container — `multi_vlad::verifier_container` frames the
+  minimal form — and build the Vlad again. The signing path is
+  unchanged: the message bytes sign exactly as before.
+- `VladError::ContainerForm` is the one named error for a message that is
+  not the verifier multiproof container form; it replaces the 0.3.0
+  `InvalidWasm` error. `RootPattern` stays reserved for the genesis
+  first-lock duty. The genesis builders keep their signatures and
+  semantics: the genesis duty still checks the message before the
+  signing state, and the message they build is the container form.
+- Updated the `multi-*` dependencies to their next-generation crates.io
+  releases: `multi-codec` 1.6 → 2.0, `multi-key` 2.2 → 3.2, `multi-sig`
+  1.6 → 3.0, `multi-util` 1.2 → 2.0. The `Multikey` returned by the
+  advance builders and consumed by `Vlad::verify` now carries the
+  `multi-key` 3.x type, so downstream callers that name `Multikey`
+  directly follow the major bumps.
 - Dev-dependency bumps: `proptest` 1.11 → 1.12, `zeroize` 1 → 1.9.
 
 ### Removed
 
-- The `dag_cbor` cargo feature and the optional `multi-cbor` dependency. `default` is now `["serde", "xmss"]`, and `multi-cbor` remains only as a dev-dependency. Callers that enabled `dag_cbor` to round-trip a Vlad through CBOR lose that path in this release.
+- `Vlad::wasm()`. The message is no longer WASM bytes; call
+  `Vlad::message()`.
+- The `dag_cbor` cargo feature and the `multi-cbor` dependency, the
+  optional dependency and the dev-dependency alike. `default` is now
+  `["serde", "xmss"]`, so no `multi-cbor` dependency remains, and serde
+  remains a plain Rust serialization: human-readable formats give the
+  struct with a `multisig` field and binary formats give the raw bytes.
+  Callers that enabled `dag_cbor` to round-trip a Vlad through CBOR lose
+  that path in this release.
 
 ### Security
 
-- Removed `sad-rsa` from the dependency graph (RUSTSEC-2026-0583, CVSS 5.3 medium, denial of service): RSA private-key construction, validation, and re-encoding panic on malformed primes, factors, and exponents, and on re-encoding of certain valid keys. The patch releases live in `sad-rsa` 0.10.4+, which is unreachable through a version bump: `multi-key` 3.1.0, the newest release when the advisory published, still requires `sad-rsa ^0.2.3`. The `multi-key` dependency now lists the multi-key 3.1.0 default feature set minus `rsa`, so the crate keeps the same feature surface except RSA, and no code in the crate touches RSA keys. `sad-rsa` and the `pkcs1` 0.8.0-rc.4 pin leave the lockfile with it. A downstream that needs RSA keys enables `multi-key/rsa` explicitly and waits for a multi-key release that depends on the fixed sad-rsa. `cargo audit` reports no findings against this lockfile.
+- Removed `sad-rsa` from the dependency graph (RUSTSEC-2026-0583, CVSS 5.3 medium, denial of service): RSA private-key construction, validation, and re-encoding panic on malformed primes, factors, and exponents, and on re-encoding of certain valid keys. The patch releases live in `sad-rsa` 0.10.4+, which is unreachable through a version bump: `multi-key` 3.1.0, the newest release when the advisory published, still requires `sad-rsa ^0.2.3`. The `multi-key` dependency now lists its feature set explicitly with the `rsa` feature excluded, so the crate keeps the same signature surface except RSA, and no code in the crate touches RSA keys. `sad-rsa` and the `pkcs1` 0.8.0-rc.4 pin leave the lockfile with it. A downstream that needs RSA keys enables `multi-key/rsa` explicitly and waits for a multi-key release that depends on the fixed sad-rsa. `cargo audit` reports no findings against this lockfile.
 
 ### CI
 

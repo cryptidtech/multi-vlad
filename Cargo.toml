@@ -1,24 +1,75 @@
 [package]
 name = "multi-vlad"
-version = "0.4.0"
-edition = "2021"
+version = "0.8.0"
+edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
 description = "Verifiable Long-Lived Address (VLAD) implementation"
 repository = "https://github.com/cryptidtech/multi-vlad.git"
 readme = "README.md"
 license = "Apache-2.0"
-keywords = ["vlad", "multisig", "provenance", "wasm", "multiformats"]
+keywords = ["vlad", "multisig", "provenance", "multiproof", "multiformats"]
 categories = ["cryptography", "encoding"]
 
 [features]
-default = ["serde", "xmss"]
-xmss = ["multi-key/xmss"]
+default = ["std", "serde", "multiformats"]
+std = [
+  "multi-base/std",
+  "multi-codec/std",
+  "multi-key/std",
+  "multi-sig/std",
+  "multi-trait/std",
+  "multi-util/std",
+  "thiserror/std",
+  "serde?/std",
+]
+# The multiformats wire form: the `multi-trait` impls of `Vlad` (the byte
+# conversions and `TryDecodeFrom`) and with `serde` the multiformats bytes
+# of the binary serde form, strict about trailing bytes. The code lives in
+# `serde::multiformats`.
+multiformats = [
+  "multi-codec/multiformats",
+  "multi-key/multiformats",
+  "multi-sig/multiformats",
+  "multi-util/multiformats",
+]
+# The serde traits of `Vlad`. They need exactly one wire form: `serde` with
+# neither or both of `multiformats` and `vbare` is a compile error.
+serde = [
+  "dep:serde",
+  "multi-codec/serde",
+  "multi-key/serde",
+  "multi-sig/serde",
+  "multi-util/serde",
+]
+# The sealed VBARE wire form: `VladVersioned`, the schemas of
+# `schemas/vbare`, `Vlad::seal` and `Vlad::open`, and with `serde` the
+# sealed bytes of the binary serde form. The multisig of a `Vlad` rides as
+# BARE `data` that carries the sealed message of the nested multisig, with
+# its own version header. The code lives in `serde::vbare`. The `vbare`
+# runtime needs `std`. Selecting `vbare` for this crate should select it for
+# the whole family: turn off the default features of the family crates and
+# enable their `vbare` feature, the way this feature forwards it here.
+vbare = [
+  "std",
+  "dep:anyhow",
+  "dep:vbare",
+  "dep:vbare-compiler",
+  "multi-codec/vbare",
+  "multi-key/vbare",
+  "multi-sig/vbare",
+  "multi-util/vbare",
+]
+# Feature names required by the shared family CI workflow test step
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
 
 [dependencies]
+anyhow = { version = "1", optional = true }
 multi-base = { version = "1.1", default-features = false }
-multi-codec = "2.0"
-multi-key = { version = "3.2", default-features = false, features = [
+multi-codec = { version = "4.1", default-features = false }
+multi-key = { version = "4.0", default-features = false, features = [
   "bcrypt",
   "bls12-381",
   "chacha20",
@@ -33,33 +84,66 @@ multi-key = { version = "3.2", default-features = false, features = [
   "p384",
   "p521",
   "secp256k1",
-  "serde",
   "slh-dsa",
   "sntrup",
   "threshold",
   "xmss",
 ] }
-multi-sig = "3.0"
+multi-sig = { version = "4.0", default-features = false, features = [
+  "bls12-381",
+  "chacha20",
+  "lamport",
+  "xmss",
+] }
 multi-trait = { version = "1.1", default-features = false }
-multi-util = "2.0"
-thiserror = "2.0"
+multi-util = { version = "3.0", default-features = false }
+thiserror = { version = "2.0", default-features = false }
 serde = { version = "1.0", default-features = false, features = [
   "alloc",
   "derive",
 ], optional = true }
+vbare = { version = "0.2", optional = true }
 
 [dev-dependencies]
 criterion = "0.8"
-multi-cbor = "0.2"
-proptest = "1.12"
+postcard = { version = "1", features = ["use-std"] }
 rand = "0.10"
 serde_json = "1.0"
+serde_test = "1.0"
 zeroize = "1.9"
+
+[build-dependencies]
+vbare-compiler = { version = "0.2", optional = true }
 
 [[bench]]
 name = "multivlad_bench"
 harness = false
 path = "benches/multivlad_bench.rs"
+
+[[test]]
+name = "cross_form_tests"
+path = "tests/cross_form_tests.rs"
+required-features = ["multiformats", "vbare"]
+
+[[test]]
+name = "serde_multiformats_binary"
+path = "tests/serde_multiformats_binary.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "serde_multiformats_readable"
+path = "tests/serde_multiformats_readable.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "serde_vbare"
+path = "tests/serde_vbare.rs"
+required-features = ["serde", "vbare"]
+
+[[test]]
+name = "vbare_tests"
+path = "tests/vbare_tests.rs"
+required-features = ["vbare"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
