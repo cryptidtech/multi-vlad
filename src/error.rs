@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/// The error type of the sealed VBARE form, present with the `vbare`
-/// feature
-#[cfg(feature = "vbare")]
-pub use crate::serde::vbare::WireError;
-
 /// Errors created by this library
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -21,10 +16,6 @@ pub enum Error {
     /// Vlad error
     #[error(transparent)]
     Vlad(#[from] VladError),
-    /// A sealed VBARE wire error
-    #[cfg(feature = "vbare")]
-    #[error(transparent)]
-    Wire(#[from] WireError),
 }
 
 /// Vlad Errors created by this library
@@ -92,8 +83,6 @@ impl Error {
             Self::Multikey(_) => "Multikey",
             Self::Multisig(_) => "Multisig",
             Self::Vlad(_) => "Vlad",
-            #[cfg(feature = "vbare")]
-            Self::Wire(_) => "Wire",
         }
     }
 }

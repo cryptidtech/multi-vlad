@@ -5,8 +5,6 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use multi_codec::Codec;
 use multi_key::Builder as MkBuilder;
 use multi_vlad::Builder as VladBuilder;
-#[cfg(not(feature = "multiformats"))]
-use multi_vlad::Vlad;
 use std::hint::black_box;
 
 fn bench_vlad_encoding(c: &mut Criterion) {
@@ -26,22 +24,10 @@ fn bench_vlad_encoding(c: &mut Criterion) {
         .try_build()
         .unwrap();
 
-    // the wire bytes of the build's one form: the multiformats bytes
-    // behind the `multiformats` feature, the sealed VBARE message behind
-    // the `vbare` feature
     #[cfg(feature = "multiformats")]
     c.bench_function("vlad_to_bytes", |b| {
         b.iter(|| {
             let _bytes: Vec<u8> = black_box(&vlad).clone().into();
-        });
-    });
-
-    #[cfg(not(feature = "multiformats"))]
-    c.bench_function("vlad_to_sealed_bytes", |b| {
-        b.iter(|| {
-            let sealed: Vec<u8> =
-                <Vlad as multi_util::serde::vbare::VbareValue>::seal(black_box(&vlad));
-            black_box(sealed)
         });
     });
 }

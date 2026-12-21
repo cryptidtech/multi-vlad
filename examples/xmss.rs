@@ -55,9 +55,7 @@ fn main() {
     // 6. Verify the signature over the container against the signing key.
     vlad.verify(&mk).unwrap();
 
-    // 7. Round-trip through the wire form of the build: the multiformats
-    //    bytes behind the `multiformats` feature, the sealed VBARE message
-    //    behind the `vbare` feature.
+    // 7. Round-trip through the multiformats bytes.
     #[cfg(feature = "multiformats")]
     {
         let bytes: Vec<u8> = vlad.clone().into();
