@@ -2,7 +2,8 @@
 //! The multiformats wire form of [`crate::Vlad`]
 //!
 //! Present only with the `multiformats` feature. This module holds every
-//! `multi-trait` impl of [`Vlad`] and the multiformats byte conversions.
+//! `multi-trait` impl of [`crate::Vlad`] and the multiformats byte
+//! conversions.
 //! The outer wire of a `Vlad` is the multiformats form of the crate: the
 //! Vlad sigil varuint, then the multiformats bytes of the combined
 //! multisig (the multisig sigil, the signature codec, the length-prefixed
