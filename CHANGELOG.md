@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-21
+
+The multiformats-only release. The crate carries one wire form: the
+multiformats byte form. The sealed VBARE wire form leaves with
+everything that existed only for it.
+
+### Removed
+
+- **Breaking — the sealed VBARE wire form.** The `vbare` feature, the
+  `anyhow` and `vbare` runtime dependencies, the `vbare-compiler` build
+  dependency, `build.rs`, and the `schemas/vbare/vlad/v1.bare` schema
+  leave. `serde::vbare` leaves with `Vlad::seal` and `Vlad::open`, the
+  `VbareValue` implementation of `Vlad`, the `VladVersioned` envelope,
+  the `SCHEMA_VERSION` constant, and `WireError`. The `WireError`
+  re-export and the `Error::Wire` variant leave the error type with it.
+  Encode the multiformats bytes instead; the byte conversions stay.
+- **The `serde_vbare`, `vbare_tests`, and `cross_form_tests` test
+  targets.** They existed for the sealed form. The multiformats serde
+  suites stay.
+- The one-wire-form `compile_error!` gate. `serde` now enables
+  `multiformats`, so a build with `serde` cannot carry zero wire forms.
+
+### Changed
+
+- **The `serde` feature enables `multiformats`.** The binary serde
+  pass writes the multiformats wire, and the readable pass carries the
+  multisig struct as before.
+
+### CI
+
+- The `VBARE` and `BOTH_FORMS` feature sets and the steps that used
+  them leave. The workflow returns to `--all-features` steps.
+
 ## [0.8.0] - 2026-12-21
 
 The two wire forms release. The `multiformats` feature carries the

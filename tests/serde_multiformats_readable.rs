@@ -3,9 +3,8 @@
 //! formats
 //!
 //! Human-readable formats carry the struct of the multisig, for example
-//! `{"multisig": ...}`. The readable form does not depend on the wire
-//! form: one build with the `vbare` feature carries the same struct. This
-//! target needs the `serde` and `multiformats` features.
+//! `{"multisig": ...}`. This target needs the `serde` and `multiformats`
+//! features.
 
 use multi_key::{EncodedMultikey, Multikey};
 use multi_trait::Null;

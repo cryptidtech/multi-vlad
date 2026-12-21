@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The serde `Deserialize` impl of [`crate::Vlad`]
 //!
-//! Binary formats carry the bytes of the one wire form that the build
-//! enables: the multiformats bytes under the `multiformats` feature, and
-//! the sealed VBARE message under the `vbare` feature. The
+//! Binary formats carry the multiformats wire bytes: the sigil varuint,
+//! then the multiformats bytes of the combined multisig. The
 //! human-readable forms carry the name-readable struct of the type.
 
 use crate::Vlad;

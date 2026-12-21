@@ -67,9 +67,7 @@ fn main() {
         .verify(&leaf_1, Some(&leaf_1_message))
         .unwrap();
 
-    // 6. Round-trip the Vlad through the wire form of the build and
-    //    re-verify: the multiformats bytes behind the `multiformats`
-    //    feature, the sealed VBARE message behind the `vbare` feature.
+    // 6. Round-trip the Vlad through the multiformats bytes and re-verify.
     #[cfg(feature = "multiformats")]
     {
         let bytes: Vec<u8> = vlad.clone().into();

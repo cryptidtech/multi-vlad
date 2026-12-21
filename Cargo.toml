@@ -1,6 +1,6 @@
 [package]
 name = "multi-vlad"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -33,32 +33,15 @@ multiformats = [
   "multi-sig/multiformats",
   "multi-util/multiformats",
 ]
-# The serde traits of `Vlad`. They need exactly one wire form: `serde` with
-# neither or both of `multiformats` and `vbare` is a compile error.
+# The serde traits of `Vlad`. The feature enables the one wire form, the
+# `multiformats` feature.
 serde = [
   "dep:serde",
+  "multiformats",
   "multi-codec/serde",
   "multi-key/serde",
   "multi-sig/serde",
   "multi-util/serde",
-]
-# The sealed VBARE wire form: `VladVersioned`, the schemas of
-# `schemas/vbare`, `Vlad::seal` and `Vlad::open`, and with `serde` the
-# sealed bytes of the binary serde form. The multisig of a `Vlad` rides as
-# BARE `data` that carries the sealed message of the nested multisig, with
-# its own version header. The code lives in `serde::vbare`. The `vbare`
-# runtime needs `std`. Selecting `vbare` for this crate should select it for
-# the whole family: turn off the default features of the family crates and
-# enable their `vbare` feature, the way this feature forwards it here.
-vbare = [
-  "std",
-  "dep:anyhow",
-  "dep:vbare",
-  "dep:vbare-compiler",
-  "multi-codec/vbare",
-  "multi-key/vbare",
-  "multi-sig/vbare",
-  "multi-util/vbare",
 ]
 # Feature names required by the shared family CI workflow test step
 deprecated = []
@@ -66,7 +49,6 @@ legacy_chacha20_fallback = []
 wasm = []
 
 [dependencies]
-anyhow = { version = "1", optional = true }
 multi-base = { version = "1.1", default-features = false }
 multi-codec = { version = "4.1", default-features = false }
 multi-key = { version = "4.0", default-features = false, features = [
@@ -102,7 +84,6 @@ serde = { version = "1.0", default-features = false, features = [
   "alloc",
   "derive",
 ], optional = true }
-vbare = { version = "0.2", optional = true }
 
 [dev-dependencies]
 criterion = "0.8"
@@ -112,18 +93,10 @@ serde_json = "1.0"
 serde_test = "1.0"
 zeroize = "1.9"
 
-[build-dependencies]
-vbare-compiler = { version = "0.2", optional = true }
-
 [[bench]]
 name = "multivlad_bench"
 harness = false
 path = "benches/multivlad_bench.rs"
-
-[[test]]
-name = "cross_form_tests"
-path = "tests/cross_form_tests.rs"
-required-features = ["multiformats", "vbare"]
 
 [[test]]
 name = "serde_multiformats_binary"
@@ -134,16 +107,6 @@ required-features = ["serde", "multiformats"]
 name = "serde_multiformats_readable"
 path = "tests/serde_multiformats_readable.rs"
 required-features = ["serde", "multiformats"]
-
-[[test]]
-name = "serde_vbare"
-path = "tests/serde_vbare.rs"
-required-features = ["serde", "vbare"]
-
-[[test]]
-name = "vbare_tests"
-path = "tests/vbare_tests.rs"
-required-features = ["vbare"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
