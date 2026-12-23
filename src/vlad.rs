@@ -3,7 +3,7 @@ use crate::{Error, VladError};
 use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
-use multi_key::{Multikey, ViewBuilder};
+use multi_key::{Multikey, ViewBuilder, signature_codec};
 use multi_sig::Multisig;
 use multi_trait::{Null, TryDecodeFrom};
 use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varuint};
@@ -81,6 +81,104 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
     Ok(())
 }
 
+/// the merkle-Lamport private-key codecs the `pqc` profile accepts
+///
+/// The seven 384/512-bit hash rows the profile settles on: sha2-384,
+/// sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, and shake256.
+/// XMSS, the 256-bit rows, shake128, the classical schemes, the hybrids,
+/// and the NIST post-quantum signing schemes reject.
+#[cfg(feature = "pqc")]
+const PQC_KEY_CODECS: [Codec; 7] = [
+    Codec::LamportMerkleSha2384Priv,
+    Codec::LamportMerkleSha2512Priv,
+    Codec::LamportMerkleSha3384Priv,
+    Codec::LamportMerkleSha3512Priv,
+    Codec::LamportMerkleBlake2B512Priv,
+    Codec::LamportMerkleBlake3512Priv,
+    Codec::LamportMerkleShake256Priv,
+];
+
+/// the merkle-Lamport signature codecs the `pqc` profile accepts
+///
+/// The signature rows of the same seven hash rows [`PQC_KEY_CODECS`]
+/// carries. A signature of another codec rejects; a signature of an
+/// allowed codec whose depth attribute is not `1` rejects the same way.
+#[cfg(feature = "pqc")]
+const PQC_SIG_CODECS: [Codec; 7] = [
+    Codec::LamportMerkleSha2384Sig,
+    Codec::LamportMerkleSha2512Sig,
+    Codec::LamportMerkleSha3384Sig,
+    Codec::LamportMerkleSha3512Sig,
+    Codec::LamportMerkleBlake2B512Sig,
+    Codec::LamportMerkleBlake3512Sig,
+    Codec::LamportMerkleShake256Sig,
+];
+
+/// the `pqc` key gate the verify and build paths run
+///
+/// The gate rejects every key codec outside [`PQC_KEY_CODECS`] with
+/// [`VladError::KeyNotAllowed`]. For an allowed key the merkle tree state
+/// must read depth `1` — the two-leaf Lamport² pool the ephemeral
+/// identity key spends — and a deeper tree rejects with
+/// [`VladError::KeyNotAllowed`] before any sign call consumes a leaf.
+///
+/// The gate runs on the keys only. The decode stays permissive: a VLAD
+/// whose signature rides a codec the gate refuses keeps decoding, and the
+/// [`Vlad::validate`] check rejects it on the signature side.
+#[cfg(feature = "pqc")]
+fn pqc_key_gate(mk: &Multikey) -> Result<(), Error> {
+    if !PQC_KEY_CODECS.contains(&mk.codec()) {
+        return Err(VladError::KeyNotAllowed(mk.codec()).into());
+    }
+    let mv = ViewBuilder::new(mk).merkle_state().build()?;
+    if mv.depth()? != 1 {
+        return Err(VladError::KeyNotAllowed(mk.codec()).into());
+    }
+    Ok(())
+}
+
+/// the stateful key codecs the stateless builder refuses
+///
+/// The merkle-Lamport keys and the merkle-Lamport private-key shares
+/// consume leaf state per signature, as do the XMSS keys. A stateless
+/// build on them could never hand the consumed state back, so
+/// [`Builder::try_build`] rejects before any sign call with
+/// [`VladError::StatefulKey`] carrying the offending codec. The public
+/// key codecs and the plain one-time Lamport keys stay out of the gate:
+/// they reject through the signing views they never supported.
+const fn is_stateful_key_codec(codec: Codec) -> bool {
+    matches!(
+        codec,
+        Codec::XmssSha210256Priv
+            | Codec::XmssSha216256Priv
+            | Codec::XmssSha220256Priv
+            | Codec::LamportMerkleSha3256Priv
+            | Codec::LamportMerkleSha3384Priv
+            | Codec::LamportMerkleSha3512Priv
+            | Codec::LamportMerkleSha2256Priv
+            | Codec::LamportMerkleSha2384Priv
+            | Codec::LamportMerkleSha2512Priv
+            | Codec::LamportMerkleBlake2B512Priv
+            | Codec::LamportMerkleBlake2S256Priv
+            | Codec::LamportMerkleBlake3256Priv
+            | Codec::LamportMerkleBlake3512Priv
+            | Codec::LamportMerkleShake128Priv
+            | Codec::LamportMerkleShake256Priv
+            | Codec::LamportMerkleSha3256PrivShare
+            | Codec::LamportMerkleSha3384PrivShare
+            | Codec::LamportMerkleSha3512PrivShare
+            | Codec::LamportMerkleSha2256PrivShare
+            | Codec::LamportMerkleSha2384PrivShare
+            | Codec::LamportMerkleSha2512PrivShare
+            | Codec::LamportMerkleBlake2B512PrivShare
+            | Codec::LamportMerkleBlake2S256PrivShare
+            | Codec::LamportMerkleBlake3256PrivShare
+            | Codec::LamportMerkleBlake3512PrivShare
+            | Codec::LamportMerkleShake128PrivShare
+            | Codec::LamportMerkleShake256PrivShare
+    )
+}
+
 /// a multibase encoded Vlad that can decode from any number of encoding but always encodes to
 /// Vlad's preferred `Base32Lower` multibase encoding (i.e. liberal in what we except, strict in what
 /// we generate)
@@ -133,6 +231,17 @@ impl Vlad {
     ///
     /// Null Vlads are exempt from validation (sentinel value).
     ///
+    /// Under the `pqc` feature the validation adds the allowlist: the
+    /// signature the inner Multisig carries must be a merkle-Lamport
+    /// signature of one of the seven 384/512-bit hash rows
+    /// (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512,
+    /// shake256) whose depth attribute reads `1` — the Lamport² form.
+    /// Another signature codec rejects with [`VladError::KeyNotAllowed`]
+    /// carrying the offending codec, and a signature of an allowed codec
+    /// from a deeper tree rejects the same way. The decode keeps its
+    /// permissive rules: the wire form runs the structural checks only,
+    /// and `Vlad::verify` gates the keys through the same allowlist.
+    ///
     /// # Errors
     ///
     /// Returns [`VladError::NotCombined`] if the inner Multisig has an empty
@@ -140,18 +249,42 @@ impl Vlad {
     /// the message is not the multiproof container form: the form check
     /// rejects every message whose leading varuint is not the
     /// multiproof-evidence sigil and whose second varuint is not the
-    /// container version tag `66`.
+    /// container version tag `66`. Under the `pqc` feature, returns
+    /// [`VladError::KeyNotAllowed`] for a signature outside the allowlist
+    /// or of a depth other than `1`.
     pub fn validate(&self) -> Result<(), Error> {
+        self.check_structure()?;
+        // under the `pqc` feature the signature codec and its depth gate:
+        // the null sentinel stays exempt, the decode rejects nothing here
+        #[cfg(feature = "pqc")]
+        if !self.0.is_null() {
+            let sig_codec = self.0.codec();
+            if !PQC_SIG_CODECS.contains(&sig_codec) || self.0.depth() != Some(1) {
+                return Err(VladError::KeyNotAllowed(sig_codec).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// the structural rules the decode and the validation share: the null
+    /// sentinel, the combined signature, and the container form
+    ///
+    /// The decode runs these rules alone, so the wire form of a `pqc`
+    /// build stays permissive: a VLAD whose signature rides a codec the
+    /// `pqc` allowlist refuses still decodes. `Vlad::validate` runs these
+    /// rules and, under the `pqc` feature, the allowlist on top. The
+    /// builder's container-form check runs before any sign call the same
+    /// way.
+    pub(crate) fn check_structure(&self) -> Result<(), VladError> {
         // null Multisig is a valid sentinel value
         if self.0.is_null() {
             return Ok(());
         }
         if self.0.message.is_empty() {
-            return Err(VladError::NotCombined.into());
+            return Err(VladError::NotCombined);
         }
         // validate the message is the multiproof container form
-        check_container_form(&self.0.message)?;
-        Ok(())
+        check_container_form(&self.0.message)
     }
 
     /// Verify a Vlad whose inner Multisig is a combined signature over the
@@ -162,11 +295,52 @@ impl Vlad {
     /// given signing key. This proves the VLAD was created by someone who
     /// held the private half of `mk`.
     ///
+    /// The path validates the VLAD first, then pins the algorithm: the
+    /// signature codec the combined multisig carries must be the signature
+    /// codec [`multi_key::signature_codec`] reports for `mk`. A mismatch
+    /// rejects with [`VladError::CodecMismatch`] before any signature
+    /// check. A null VLAD rejects with [`VladError::Null`]: the sentinel
+    /// carries no signature to verify.
+    ///
+    /// Under the `pqc` feature the key gates through the allowlist: only
+    /// the merkle-Lamport private keys of the seven 384/512-bit hash rows
+    /// verify a VLAD, and a key codec outside the list rejects with
+    /// [`VladError::KeyNotAllowed`].
+    ///
     /// # Errors
     ///
-    /// Returns an error if the key does not match the signature, or if the
-    /// underlying `multi-key`/`multi-sig` verification fails.
+    /// Returns [`VladError::Null`] for the null VLAD sentinel and the
+    /// `validate` errors of [`Vlad::validate`] (the combined and
+    /// container-form checks, and the `pqc` signature allowlist) before the
+    /// key gates. Returns [`VladError::CodecMismatch`] when the signature
+    /// codec of the VLAD and the key disagree, and
+    /// [`VladError::KeyNotAllowed`], under the `pqc` feature, when `mk`
+    /// carries a key codec the profile refuses. The multi-key and
+    /// multi-sig errors of the verification surface unchanged.
     pub fn verify(&self, mk: &Multikey) -> Result<(), Error> {
+        // the null sentinel carries no signature: reject before anything
+        // else runs
+        if self.0.is_null() {
+            return Err(VladError::Null.into());
+        }
+        // validation runs before any signature check: the combined and
+        // container-form rules gate the multisig, and under the `pqc`
+        // feature the allowlist gates the signature codec and its depth
+        self.validate()?;
+        // under the `pqc` feature the key gates through the allowlist
+        #[cfg(feature = "pqc")]
+        pqc_key_gate(mk)?;
+        // the signature codec of the multisig must be the signature codec
+        // the key can produce
+        let key_codec = signature_codec(mk)?;
+        let sig_codec = self.0.codec();
+        if sig_codec != key_codec {
+            return Err(VladError::CodecMismatch {
+                signature: sig_codec,
+                key: key_codec,
+            }
+            .into());
+        }
         let vv = ViewBuilder::new(mk).verify().build()?;
         vv.verify(&self.0, Some(&self.0.message))?;
         Ok(())
@@ -280,15 +454,53 @@ impl Builder {
     /// container sigil and the container version tag.
     /// Any other message rejects with [`VladError::ContainerForm`] before
     /// the message is signed.
+    ///
+    /// The signing key must not be a stateful key codec: the merkle-Lamport
+    /// keys and the XMSS keys consume one leaf per signature, and a
+    /// stateless build could never hand the consumed leaf state back, so
+    /// they reject with [`VladError::StatefulKey`] before any sign call.
+    /// [`try_build_advance`](Self::try_build_advance) is the stateful path.
+    ///
+    /// Under the `pqc` feature the key gates through the allowlist first:
+    /// only the merkle-Lamport private keys of the seven 384/512-bit hash
+    /// rows reach the stateful rejection, every other key codec rejects
+    /// with [`VladError::KeyNotAllowed`].
+    ///
+    /// A build that would produce the null sentinel rejects with
+    /// [`VladError::Null`]: a signature over the container can never be
+    /// the sentinel, so the build rejects fail-closed if one arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VladError::MissingSigningKey`],
+    /// [`VladError::MissingMessage`], and [`VladError::ContainerForm`]
+    /// before the key checks, [`VladError::KeyNotAllowed`] under the `pqc`
+    /// feature, [`VladError::StatefulKey`] for a stateful key codec,
+    /// [`VladError::Null`] for a built sentinel, and the multi-key errors
+    /// of the signing views.
     pub fn try_build(&self) -> Result<Vlad, Error> {
         let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
         let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
         // validate the message is the multiproof container form before signing
         check_container_form(msg)?;
+        // under the `pqc` feature the allowlist gates the key before the
+        // stateful rejection runs, so the error names the profile in force
+        #[cfg(feature = "pqc")]
+        pqc_key_gate(mk)?;
+        // the stateless path cannot consume leaf state: a stateful key
+        // codec rejects before any sign call
+        if is_stateful_key_codec(mk.codec()) {
+            return Err(VladError::StatefulKey(mk.codec()).into());
+        }
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
         let ms = sv.sign(msg, true, None)?;
-        Ok(Vlad(ms))
+        let vlad = Vlad(ms);
+        // the builder never returns the null sentinel
+        if vlad.is_null() {
+            return Err(VladError::Null.into());
+        }
+        Ok(vlad)
     }
 
     /// build the vlad with a stateful signing key, returning the vlad AND the
@@ -300,16 +512,46 @@ impl Builder {
     /// verifies the vlad just like the original key (the tree root does not
     /// change when the state advances).
     ///
-    /// Stateless keys return an error: use [`try_build`](Self::try_build).
+    /// The stateless sign path [`try_build`](Self::try_build) rejects a
+    /// stateful key codec with [`VladError::StatefulKey`]; this is the
+    /// stateful path. Under the `pqc` feature the key gates through the
+    /// allowlist before any leaf is consumed: only the merkle-Lamport
+    /// private keys of the seven 384/512-bit hash rows with a depth-1
+    /// tree sign a vlad, and another key codec rejects with
+    /// [`VladError::KeyNotAllowed`].
+    ///
+    /// A build that would produce the null sentinel rejects with
+    /// [`VladError::Null`]: a signature over the container can never be
+    /// the sentinel, so the build rejects fail-closed if one arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VladError::MissingSigningKey`],
+    /// [`VladError::MissingMessage`], and [`VladError::ContainerForm`]
+    /// before any sign call, [`VladError::KeyNotAllowed`] under the `pqc`
+    /// feature, [`VladError::Null`] for a built sentinel, and the
+    /// multi-key errors of the merkle state and signing views.
+    ///
+    /// Stateless keys return an error through their signing view: use
+    /// [`try_build`](Self::try_build).
     pub fn try_build_advance(&self) -> Result<(Vlad, Multikey), Error> {
         let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
         let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
         // validate the message is the multiproof container form before signing
         check_container_form(msg)?;
+        // under the `pqc` feature the allowlist gates the key and its tree
+        // depth before any leaf is consumed
+        #[cfg(feature = "pqc")]
+        pqc_key_gate(mk)?;
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
         let (ms, advanced) = sv.sign_advance(msg, true, None)?;
-        Ok((Vlad(ms), advanced))
+        let vlad = Vlad(ms);
+        // the builder never returns the null sentinel
+        if vlad.is_null() {
+            return Err(VladError::Null.into());
+        }
+        Ok((vlad, advanced))
     }
 
     /// build a base encoded vlad with a stateful signing key, returning the
@@ -341,7 +583,11 @@ impl Builder {
 /// Both messages gate through the container-form check before any signing
 /// state runs: a message whose sigil or container version tag varuint
 /// misses the form rejects with [`VladError::ContainerForm`], for the
-/// container message and the leaf-1 message alike. The pool preflight
+/// container message and the leaf-1 message alike. Under the `pqc`
+/// feature the key itself gates through the allowlist before any leaf
+/// consumes, so a key codec the profile refuses — or an allowed codec
+/// whose tree reads deeper than the two-leaf pool — rejects with
+/// [`VladError::KeyNotAllowed`]. The pool preflight
 /// rejects a key whose next index sits above zero with
 /// [`VladError::LeafBelowHighWater`] — the ceremony starts at leaf 0 — and
 /// rejects a key whose pool does not hold exactly two leaves with
@@ -361,8 +607,9 @@ impl Builder {
 /// # Errors
 ///
 /// Reports [`VladError::ContainerForm`] for either message that is not
-/// the multiproof container form, [`VladError::LeafBelowHighWater`]
-/// for a key whose next index is above zero,
+/// the multiproof container form, [`VladError::KeyNotAllowed`] under
+/// the `pqc` feature, [`VladError::LeafBelowHighWater`] for a key whose
+/// next index is above zero,
 /// [`VladError::PoolNotTwoLeaves`] for a key whose pool does not hold
 /// exactly two leaves, and [`VladError::PoolExhausted`] for a pool that
 /// holds no leaf for the detached leaf-1 signature, plus the multi-key
@@ -376,6 +623,11 @@ pub fn try_build_genesis_ceremony(
     // signing state runs
     check_container_form(container_message)?;
     check_container_form(leaf_1_message)?;
+
+    // under the `pqc` feature the allowlist gates the ceremony key and
+    // its tree depth before any leaf is consumed
+    #[cfg(feature = "pqc")]
+    pqc_key_gate(mk)?;
 
     // the pool preflight: the ceremony consumes from leaf 0, so a next
     // index above zero names a leaf at or below the high-water mark, and
@@ -435,8 +687,9 @@ mod tests {
     use super::*;
     use multi_key::EncodedMultikey;
     use multi_trait::EncodeInto as _;
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     use multi_util::{BaseIter, base_name};
+    #[cfg(not(feature = "pqc"))]
     use zeroize::Zeroize as _;
 
     /// Helper: returns a deterministic Ed25519 secret key for testing
@@ -507,7 +760,7 @@ mod tests {
         assert_eq!(&framed[5..], &body[..]);
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_the_wire_vector_of_the_fixed_test_key() {
         // the fixed test key signs deterministically, so the fixed
@@ -539,6 +792,7 @@ mod tests {
         assert_eq!(Vlad::try_from(expected.as_slice()).unwrap(), vlad,);
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_default() {
         let mk = test_signing_key();
@@ -553,7 +807,7 @@ mod tests {
         assert_eq!(Codec::Vlad, vlad.codec());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_binary_roundtrip() {
         let mk = test_signing_key();
@@ -569,7 +823,7 @@ mod tests {
         assert_eq!(vlad, Vlad::try_from(v.as_ref()).unwrap());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_encoded_roundtrip() {
         let mk = test_signing_key();
@@ -585,7 +839,7 @@ mod tests {
         assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_encodings_roundtrip() {
         let mk = test_signing_key();
@@ -608,7 +862,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_signed_vlad() {
         let mk = test_signing_key();
@@ -632,6 +886,7 @@ mod tests {
         assert_eq!(vlad, Vlad::try_from(v.as_ref()).unwrap());
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_verify_wrong_key() {
         let mk = test_signing_key();
@@ -654,6 +909,7 @@ mod tests {
         assert!(vlad.verify(&wrong_key).is_err());
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_message_accessor() {
         let mk = test_signing_key();
@@ -668,6 +924,7 @@ mod tests {
         assert_eq!(vlad.message(), msg.as_slice());
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_multisig_accessor() {
         let mk = test_signing_key();
@@ -693,7 +950,7 @@ mod tests {
         assert!(v2.is_null());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_equality() {
         let mk = test_signing_key();
@@ -814,6 +1071,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_builder_accepts_a_header_only_message() {
         let mk = test_signing_key();
@@ -835,7 +1093,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_decode_rejects_detached_multisig() {
         let mk = test_signing_key();
@@ -853,7 +1111,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_decode_rejects_a_non_container_message() {
         let mk = test_signing_key();
@@ -870,7 +1128,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_decode_rejects_version_65() {
         let mk = test_signing_key();
@@ -888,7 +1146,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_decode_rejects_version_67() {
         let mk = test_signing_key();
@@ -910,6 +1168,7 @@ mod tests {
     /// extract the multiproof container from the Vlad, verify it
     /// carries the container form, and verify the Vlad signature against the
     /// signing key.
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_plog_verification_flow() {
         let mk = test_signing_key();
@@ -953,6 +1212,7 @@ mod tests {
         assert_eq!(&container_bytes[5..], &[0x0a, 0x0b, 0x0c]);
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_merkle_vlad_sign_and_verify() {
         let mut rng = rand::rng();
@@ -1003,6 +1263,7 @@ mod tests {
         assert_eq!(mv.remaining_signatures().unwrap(), 1);
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_merkle_vlad_exhausts_after_two_signs() {
         let mut rng = rand::rng();
@@ -1041,6 +1302,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_merkle_vlad_rejects_wrong_depth_attr() {
         let mut rng = rand::rng();
@@ -1068,6 +1330,7 @@ mod tests {
 
     /// Helper: an ephemeral depth-1 merkle-Lamport key, the two-leaf
     /// identity key the genesis ceremony consumes
+    #[cfg(not(feature = "pqc"))]
     fn ephemeral_depth_1_key() -> Multikey {
         let mut rng = rand::rng();
         multi_key::Builder::new_from_random_bytes_with_depth(
@@ -1083,10 +1346,12 @@ mod tests {
     /// Helper: a second container-form message for the detached leaf-1
     /// signature — the same header the form check reads, a different
     /// container body
+    #[cfg(not(feature = "pqc"))]
     fn test_leaf_1_message() -> Vec<u8> {
         container(&[0x11, 0x22, 0x33])
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_round_trip() {
         let mk = ephemeral_depth_1_key();
@@ -1111,6 +1376,7 @@ mod tests {
         assert_eq!(leaf_1.depth(), Some(1));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_rejects_a_bad_form_on_either_leaf() {
         let mk = ephemeral_depth_1_key();
@@ -1134,6 +1400,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_rejects_retired_and_unknown_versions() {
         let mk = ephemeral_depth_1_key();
@@ -1155,6 +1422,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_rejects_a_non_container_message() {
         let mk = ephemeral_depth_1_key();
@@ -1164,6 +1432,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_rejects_leaf_below_the_high_water_mark() {
         let mk = ephemeral_depth_1_key();
@@ -1190,6 +1459,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_rejects_a_pool_that_is_not_two_leaves() {
         let mut rng = rand::rng();
@@ -1216,6 +1486,7 @@ mod tests {
         assert_eq!(mv.next_index().unwrap(), 0);
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_the_leaf_guard_reports_an_exhausted_pool() {
         let mk = ephemeral_depth_1_key();
@@ -1252,6 +1523,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_the_ceremony_spend_drops_through_zeroize() {
         // the ceremony runs to its end: the leaf-0 advanced state and the

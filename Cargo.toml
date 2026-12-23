@@ -1,6 +1,6 @@
 [package]
 name = "multi-vlad"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -33,6 +33,11 @@ multiformats = [
   "multi-sig/multiformats",
   "multi-util/multiformats",
 ]
+# The `pqc` profile of the multi-key and multi-sig families. With the
+# profile on, `Vlad::validate`, `Vlad::verify`, and the builder accept
+# only the merkle-Lamport keys and the depth-1 signatures of the
+# 384/512-bit hash rows, and the decode stays permissive.
+pqc = ["multi-key/pqc", "multi-sig/pqc"]
 # The serde traits of `Vlad`. The feature enables the one wire form, the
 # `multiformats` feature.
 serde = [
@@ -50,8 +55,8 @@ wasm = []
 
 [dependencies]
 multi-base = { version = "1.1", default-features = false }
-multi-codec = { version = "4.1", default-features = false }
-multi-key = { version = "4.0", default-features = false, features = [
+multi-codec = { version = "4.2", default-features = false }
+multi-key = { version = "5.0", default-features = false, features = [
   "bcrypt",
   "bls12-381",
   "chacha20",
@@ -71,7 +76,7 @@ multi-key = { version = "4.0", default-features = false, features = [
   "threshold",
   "xmss",
 ] }
-multi-sig = { version = "4.0", default-features = false, features = [
+multi-sig = { version = "4.1", default-features = false, features = [
   "bls12-381",
   "chacha20",
   "lamport",
@@ -107,6 +112,11 @@ required-features = ["serde", "multiformats"]
 name = "serde_multiformats_readable"
 path = "tests/serde_multiformats_readable.rs"
 required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "checks"
+path = "tests/checks.rs"
+required-features = ["multiformats"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

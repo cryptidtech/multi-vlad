@@ -16,8 +16,17 @@
 //! signature rides as the `SigData` attribute value, so the bytes a
 //! signature covers are the message bytes the build wrote.
 //!
+//! The decode carries the structural rules the validation shares — the
+//! null sentinel, the combined signature, and the container form — and
+//! stays permissive about the signature codec: a VLAD whose signature
+//! rides a codec the `pqc` allowlist refuses still decodes, and
+//! `Vlad::validate` rejects it.
+//!
 //! With the `serde` feature, the binary serde form of a `Vlad` is these
-//! bytes, strict about trailing bytes.
+//! bytes, strict about trailing bytes. One multiformats byte string is
+//! one VLAD, so the exact-slice `TryFrom` form rejects the trailing
+//! bytes through the same `TrailingData` rule, and the
+//! [`TryDecodeFrom`] form keeps the stream semantics.
 
 use crate::{Error, Vlad, VladError};
 use multi_codec::Codec;
@@ -50,12 +59,24 @@ pub(crate) fn to_wire(value: &Vlad) -> Vec<u8> {
 pub(crate) fn from_wire(bytes: &[u8]) -> Result<Vlad, Error> {
     let (vlad, rest) = Vlad::try_decode_from(bytes)?;
     if !rest.is_empty() {
-        return Err(Error::Multicodec(multi_codec::Error::TrailingData {
-            consumed: bytes.len() - rest.len(),
-            remaining: rest.len(),
-        }));
+        return Err(reject_trailing(bytes, rest));
     }
     Ok(vlad)
+}
+
+/// the trailing-byte rejection the exact-slice decodes run: the byte count
+/// the multisig consumed and the count that remained
+///
+/// The exact-slice forms — [`TryFrom`] and the binary serde decode — carry
+/// the counts of `multi_codec::Error::TrailingData`, so a caller that
+/// holds the input bounds sees both the consumed and the remaining bytes.
+/// The [`TryDecodeFrom`] stream form keeps returning the rest instead of
+/// rejecting it.
+const fn reject_trailing(bytes: &[u8], rest: &[u8]) -> Error {
+    Error::Multicodec(multi_codec::Error::TrailingData {
+        consumed: bytes.len() - rest.len(),
+        remaining: rest.len(),
+    })
 }
 
 /// The multiformats bytes of a borrowed `Vlad` without cloning the
@@ -92,26 +113,38 @@ impl EncodeIntoBuffer for Vlad {
     }
 }
 
-/// Try to deserialize a Vlad from the multiformats bytes at the start of
-/// `bytes`
+/// Try to deserialize a Vlad from the multiformats bytes of exactly one
+/// Vlad
 ///
-/// This impl does not reject bytes behind one Vlad: it decodes the first
-/// value and drops the rest. One serialized value of the serde form is
-/// exactly one Vlad, so the binary serde form rejects trailing bytes
-/// through its own `from_wire` decode instead. Callers parsing a stream
-/// that may carry more values behind one Vlad keep this `TryFrom` form,
-/// which decodes the first value and ignores the rest.
+/// One multiformats byte string is one Vlad: an input that carries
+/// trailing bytes behind the multisig rejects with
+/// `multi_codec::Error::TrailingData`, which carries the consumed and the
+/// remaining byte counts. A stream that may carry more values behind one
+/// Vlad keeps using the [`TryDecodeFrom`] form, which returns the
+/// remaining bytes instead of rejecting them.
 impl<'a> TryFrom<&'a [u8]> for Vlad {
     type Error = Error;
 
     fn try_from(s: &'a [u8]) -> Result<Self, Self::Error> {
-        let (vlad, _) = Self::try_decode_from(s)?;
+        let (vlad, rest) = Self::try_decode_from(s)?;
+        if !rest.is_empty() {
+            return Err(reject_trailing(s, rest));
+        }
         Ok(vlad)
     }
 }
 
 /// Try to deserialize a Vlad from a byte slice and also return the
 /// position in the byte slice after the value
+///
+/// This impl carries the stream semantics: it decodes the first VLAD and
+/// returns the bytes behind it as the rest. One multiformats byte string
+/// is one Vlad, so the exact-slice [`TryFrom`] form rejects the trailing
+/// bytes. The decode runs the structural rules the validation shares —
+/// the null sentinel, the combined signature, and the container form —
+/// and stays permissive about the signature codec: under the `pqc`
+/// feature a VLAD whose signature rides a codec the allowlist refuses
+/// still decodes, and [`Vlad::validate`] rejects it.
 impl<'a> TryDecodeFrom<'a> for Vlad {
     type Error = Error;
 
@@ -125,7 +158,7 @@ impl<'a> TryDecodeFrom<'a> for Vlad {
         let (ms, ptr) = multi_sig::Multisig::try_decode_from(ptr)?;
         let vlad = Self(ms);
         // validate combined + container form
-        vlad.validate()?;
+        vlad.check_structure()?;
         Ok((vlad, ptr))
     }
 }

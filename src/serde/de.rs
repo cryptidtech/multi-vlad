@@ -54,7 +54,14 @@ impl<'de> Deserialize<'de> for Vlad {
                 }
                 let multisig = multisig.ok_or_else(|| Error::missing_field("multisig"))?;
                 let vlad = Vlad(multisig);
-                vlad.validate().map_err(|e| Error::custom(e.to_string()))?;
+                // the readable form carries the structural rules the
+                // decode shares: the null sentinel, the combined
+                // signature, and the container form. `Vlad::validate`
+                // runs the `pqc` allowlist on top, so the parse of a
+                // vlad whose signature rides a codec the profile refuses
+                // stays permissive.
+                vlad.check_structure()
+                    .map_err(|e| Error::custom(e.to_string()))?;
                 Ok(vlad)
             }
         }

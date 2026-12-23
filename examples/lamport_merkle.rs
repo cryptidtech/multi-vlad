@@ -6,7 +6,7 @@
 //! key: leaf 0 signs the canonical genesis container as the
 //! combined identity commit — the `Vlad` — and leaf 1 signs a detached
 //! genesis authorization message. Merkle-tree Lamport
-//! (`lamport-merkle-blake3-256`) is a stateful hash-based scheme: a tree of
+//! (`lamport-merkle-blake3-512`) is a stateful hash-based scheme: a tree of
 //! depth `d` holds `2^d` one-time Lamport leaves, so at depth 1 the tree
 //! holds exactly the two leaves the ceremony spends.
 //!
@@ -30,7 +30,7 @@ fn main() {
     //    the two the ceremony consumes.
     let mut rng = rand::rng();
     let mk: Multikey =
-        MkBuilder::new_from_random_bytes_with_depth(Codec::LamportMerkleBlake3256Priv, 1, &mut rng)
+        MkBuilder::new_from_random_bytes_with_depth(Codec::LamportMerkleBlake3512Priv, 1, &mut rng)
             .unwrap()
             .try_build()
             .unwrap();
@@ -78,7 +78,7 @@ fn main() {
     }
 
     println!(
-        "merkle-Lamport (blake3-256, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed"
+        "merkle-Lamport (blake3-512, depth 1) genesis ceremony completed: leaves 0 and 1 spent, key destroyed"
     );
     println!("  codec:             {:?}", vlad.codec());
     println!("  container bytes:   {}", vlad.message().len());
