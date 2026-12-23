@@ -5,6 +5,69 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-22
+
+The pq-hardening release. The weak checks close: the verify path rejects
+the null sentinel and pins the signature algorithm to the key, the
+builder refuses the stateful keys on the stateless path, and the `pqc`
+profile carries the Lamport² allowlist.
+
+### Security
+
+- **`Vlad::verify` rejects the null VLAD.** The sentinel carries no
+  signature, so nothing about it could verify. The decode and
+  `Vlad::validate` keep accepting the sentinel, so the provenance-log
+  decodes keep working.
+- **`Vlad::verify` pins the algorithm.** The path validates the VLAD
+  first and then compares the signature codec of the combined multisig
+  with the signature codec `multi_key::signature_codec` reports for the
+  key. A mismatch rejects with `VladError::CodecMismatch`, which carries
+  both codecs, before any signature check.
+- **The stateless builder refuses the stateful keys.** The merkle-Lamport
+  keys and the XMSS keys consume one leaf per signature, so a stateless
+  build on them could never hand the consumed state back.
+  `Builder::try_build` rejects with `VladError::StatefulKey`, which
+  carries the key codec, before any sign call. `Builder::try_build_advance`
+  stays the stateful path, and the genesis ceremony keeps signing
+  directly through the multi-key views, so it stays out of the gate.
+- **The `pqc` profile carries the Lamport² allowlist.** With the
+  `pqc` feature on, `Vlad::validate`, `Vlad::verify`, and the builder
+  accept only the merkle-Lamport keys and the depth-1 signatures of the
+  seven 384/512-bit hash rows: sha2-384, sha2-512, sha3-384, sha3-512,
+  blake2b-512, blake3-512, and shake256. Another key codec or signature
+  codec rejects with `VladError::KeyNotAllowed`, and a merkle-Lamport
+  signature of an allowed codec from a deeper tree rejects the same
+  way. The decode stays permissive: the wire form runs the structural
+  checks only, so a VLAD whose signature rides another codec still
+  decodes, and the checks reject it.
+
+### Changed
+
+- **`TryFrom<&[u8]>` rejects trailing bytes.** One multiformats byte
+  string is exactly one VLAD: an input that continues behind the
+  multisig rejects with `multi_codec::Error::TrailingData`, which
+  carries the consumed and the remaining byte counts. The
+  `TryDecodeFrom` stream form keeps returning the rest.
+- The binary and the readable serde decodes run the structural rules
+  only, so a `pqc` build decodes the wire form of any scheme and the
+  checks reject it.
+- `examples/xmss.rs` signs through `try_build_advance`, the stateful
+  path the XMSS key needs, and shows the advanced key state.
+
+### Added
+
+- The `pqc` feature: `multi-key/pqc` and `multi-sig/pqc`.
+- The `VladError` variants `Null`, `CodecMismatch { signature, key }`,
+  `KeyNotAllowed(Codec)`, and `StatefulKey(Codec)`.
+- The `checks` test target with the weak-check regressions of this
+  release.
+
+### Dependencies
+
+- `multi-codec` 4.1 → 4.2.
+- `multi-key` 4.0 → 5.0.
+- `multi-sig` 4.0 → 4.1.
+
 ## [0.9.0] - 2026-12-21
 
 The multiformats-only release. The crate carries one wire form: the

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#![cfg(not(feature = "pqc"))]
 //! The serde pass of the multiformats wire form: the binary formats
 //!
 //! Binary formats carry the multiformats bytes of a VLAD: the Vlad sigil
@@ -6,6 +7,10 @@
 //! serialized value is one VLAD, so bytes behind the multisig reject
 //! through the strict decode of the binary serde form. This target needs
 //! the `serde` and `multiformats` features.
+//!
+//! The target pins the wire bytes the classical test key signs, so under
+//! the `pqc` profile the target compiles empty: the `pqc` checks run in
+//! `tests/checks.rs`, whose BLAKE3-512 cases cover the wire form there.
 
 use multi_key::{EncodedMultikey, Multikey};
 use multi_trait::Null;

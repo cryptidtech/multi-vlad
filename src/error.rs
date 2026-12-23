@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use multi_codec::Codec;
+
 /// Errors created by this library
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -72,6 +74,55 @@ pub enum VladError {
     /// any signature.
     #[error("the genesis ceremony's pool does not hold exactly two leaves")]
     PoolNotTwoLeaves,
+    /// The null VLAD carries nothing to verify
+    ///
+    /// [`Vlad::null`](crate::Vlad::null) is the sentinel the decode keeps
+    /// and [`crate::Vlad::validate`] accepts, so a placeholder can ride
+    /// the wire. [`crate::Vlad::verify`] and the [`crate::Builder`]
+    /// reject the sentinel: it carries no signature, so nothing about it
+    /// can verify.
+    #[error("a null vlad carries no signature to verify")]
+    Null,
+    /// The signature codec of the vlad disagrees with the key that
+    /// verifies it
+    ///
+    /// [`crate::Vlad::verify`] compares the signature codec the combined
+    /// multisig carries with the signature codec
+    /// [`multi_key::signature_codec`] reports for the key over the same
+    /// wire. A multisig whose signature rides another algorithm than the
+    /// key can produce rejects before any signature check.
+    #[error("the vlad carries a {signature} signature, but the key produces {key}")]
+    CodecMismatch {
+        /// The signature codec the vlad's multisig carries
+        signature: Codec,
+        /// The signature codec the key produces
+        key: Codec,
+    },
+    /// The key or signature codec is outside the `pqc` allowlist
+    ///
+    /// Under the `pqc` feature, `Vlad::validate`, `Vlad::verify`, and the
+    /// [`crate::Builder`] accept only the merkle-Lamport keys and
+    /// signatures of depth 1 over the seven 384/512-bit hash rows:
+    /// sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512,
+    /// and shake256. Any other key codec — the classical schemes, the
+    /// hybrids, the NIST post-quantum schemes, the 256-bit rows, shake128,
+    /// and XMSS — rejects with the offending codec in the field. A
+    /// merkle-Lamport signature of an allowed codec whose depth attribute
+    /// is not one rejects the same way: a VLAD is a one-leaf Lamport²
+    /// identity commit, and a signature from a deeper tree is not one.
+    #[error("a key or signature codec outside the pqc allowlist: {0}")]
+    KeyNotAllowed(Codec),
+    /// The builder built with a stateful key outside the stateful path
+    ///
+    /// [`crate::Builder::try_build`] signs statelessly. The merkle-Lamport
+    /// keys and the XMSS keys consume one leaf per signature, so a
+    /// stateless build on them can never be honest: the leaf the build
+    /// consumes would be lost with the state. The stateful path is
+    /// [`crate::Builder::try_build_advance`], whose returned advanced key
+    /// the caller persists. The private key codec rides in the field; the
+    /// gate runs before any sign call.
+    #[error("a stateful key codec rejects the stateless builder: {0}")]
+    StatefulKey(Codec),
 }
 
 impl Error {
@@ -134,6 +185,50 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "a vlad message is not the multiproof container form"
+        );
+    }
+
+    #[test]
+    fn test_null_error() {
+        let err = Error::Vlad(VladError::Null);
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a null vlad carries no signature to verify"
+        );
+    }
+
+    #[test]
+    fn test_codec_mismatch_error() {
+        let err = Error::Vlad(VladError::CodecMismatch {
+            signature: Codec::EddsaMsig,
+            key: Codec::LamportMerkleSha3512Sig,
+        });
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "the vlad carries a eddsa-msig signature, but the key produces \
+             lamport-merkle-sha3-512-sig"
+        );
+    }
+
+    #[test]
+    fn test_key_not_allowed_error() {
+        let err = Error::Vlad(VladError::KeyNotAllowed(Codec::MlDsa65Priv));
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a key or signature codec outside the pqc allowlist: ml-dsa-65-priv"
+        );
+    }
+
+    #[test]
+    fn test_stateful_key_error() {
+        let err = Error::Vlad(VladError::StatefulKey(Codec::XmssSha210256Priv));
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a stateful key codec rejects the stateless builder: xmss-sha2-10-256-priv"
         );
     }
 

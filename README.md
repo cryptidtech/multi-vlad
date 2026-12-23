@@ -33,10 +33,11 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 ## Features
 
 - `Vlad` newtype over a combined `Multisig`.
-- Builder pattern for `Vlad` from a signing key and a multiproof container message.
 - Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil or whose version tag is not `66`.
 - Combined-signature validation: rejects detached signatures (empty message).
-- `verify()` against the signing key via `multi-key` and `multi-sig`.
+- `verify()` against the signing key via `multi-key` and `multi-sig`. `verify()` rejects the null VLAD with `VladError::Null`, runs the validation first, and pins the algorithm: the signature codec of the VLAD must be the codec `multi_key::signature_codec` reports for the key, or `VladError::CodecMismatch` rejects before any signature check.
+- Builder pattern for `Vlad` from a signing key and a multiproof container message. The stateless `try_build` rejects the stateful key codecs (the merkle-Lamport keys and the XMSS keys) with `VladError::StatefulKey` before any sign call; `try_build_advance` is the stateful path and returns the advanced key the caller persists.
+- Exact-slice decode: `TryFrom<&[u8]>` rejects bytes behind one VLAD with the `TrailingData` error of `multi-codec`; the `TryDecodeFrom` stream form keeps returning the rest.
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
 - `container()`: frames the container header the form check reads and appends the container body unchanged.
 - `try_build_genesis_ceremony`: the two-leaf genesis ceremony over one ephemeral key.
@@ -48,7 +49,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.9"
+multi-vlad = "0.10"
 ```
 
 MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `serde` feature enables `multiformats`, and the binary serde pass writes the multiformats wire.
@@ -127,6 +128,7 @@ and the seed it came from.
 | `std` | yes | Standard library support, forwarded to the family dependencies. |
 | `serde` | yes | Enables plain serde serialization for `Vlad`. The feature enables `multiformats`. |
 | `multiformats` | yes | The multiformats wire form in `serde::multiformats`: the byte conversions of `Vlad` and `TryDecodeFrom`. |
+| `pqc` | no | The `pqc` profile of the multi-key and multi-sig families. `Vlad::validate`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 signatures of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or signature rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |
 | `deprecated` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `legacy_chacha20_fallback` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `wasm` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
@@ -143,7 +145,7 @@ and the seed it came from.
   cargo run --example lamport_merkle
   ```
 
-- `examples/xmss.rs` — Build and verify a Vlad with an XMSS-SHA2_10_256 post-quantum ephemeral key pair. XMSS is a stateful hash-based scheme: a single key can sign a bounded number of messages (2^h for height h), which is necessary for a Vlad because the same ephemeral key must sign both the Vlad and the first provenance-log entry. Use this scheme when the same ephemeral key must sign more than two messages. Runnable:
+- `examples/xmss.rs` — Build and verify a Vlad with an XMSS-SHA2_10_256 post-quantum ephemeral key pair. XMSS is a stateful hash-based scheme: a single key can sign a bounded number of messages (2^h for height h), which is necessary for a Vlad because the same ephemeral key must sign both the Vlad and the first provenance-log entry. The example uses `Builder::try_build_advance`: XMSS is stateful, and the stateless `try_build` rejects the key codec with `VladError::StatefulKey` before any sign call. Use this scheme when the same ephemeral key must sign more than two messages. Runnable:
   ```bash
   cargo run --example xmss
   ```

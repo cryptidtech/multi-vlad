@@ -55,6 +55,7 @@
 //! ## Quick Start
 //!
 //! ```rust
+//! # #[cfg(not(feature = "pqc"))] {
 //! use multi_vlad::Builder;
 //! use multi_key::EncodedMultikey;
 //!
@@ -77,6 +78,7 @@
 //! assert_eq!(vlad.message(), &msg[..]);
 //! // verify the signature over the container against the signing key
 //! vlad.verify(&mk).unwrap();
+//! # }
 //! ```
 //!
 //! ## Features

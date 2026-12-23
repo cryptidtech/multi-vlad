@@ -10,6 +10,11 @@
 //! (h=10) can sign up to 1024 messages per key, which is sufficient for the
 //! Vlad plus its first plog entry.
 //!
+//! A stateful key signs a Vlad only through the stateful path: the builder
+//! carries the leaf state back to the caller through `try_build_advance`,
+//! whose advanced key the caller persists. The stateless `try_build` rejects
+//! a stateful key codec with `VladError::StatefulKey` before any sign call.
+//!
 //! One-time Lamport keys cannot be used for a Vlad, which requires at least
 //! two signatures from the same ephemeral key. Merkle-tree Lamport
 //! (`lamport-merkle-blake3-256`) can: its depth-1 tree holds exactly two
@@ -39,11 +44,14 @@ fn main() {
     let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
     // 3. Build the Vlad: sign the container with the ephemeral XMSS key
-    //    (combined=true).
-    let vlad: Vlad = Builder::default()
+    //    (combined=true). XMSS is a stateful scheme, so the build goes
+    //    through the stateful path: `try_build` refuses a stateful key
+    //    codec with `VladError::StatefulKey`, and this call consumes leaf 0
+    //    and returns the advanced key state the caller must persist.
+    let (vlad, advanced): (Vlad, Multikey) = Builder::default()
         .with_signing_key(&mk)
         .with_message(&container)
-        .try_build()
+        .try_build_advance()
         .unwrap();
 
     // 4. Validate the Vlad structure: combined signature + container form.
@@ -53,7 +61,10 @@ fn main() {
     assert_eq!(vlad.message(), &container[..]);
 
     // 6. Verify the signature over the container against the signing key.
+    //    The advanced key verifies the same tree root, so it verifies the
+    //    vlad too: the caller must persist it for the next signature.
     vlad.verify(&mk).unwrap();
+    vlad.verify(&advanced).unwrap();
 
     // 7. Round-trip through the multiformats bytes.
     #[cfg(feature = "multiformats")]
@@ -68,4 +79,8 @@ fn main() {
     println!("XMSS-SHA2_10_256 Vlad built and verified successfully");
     println!("  codec:       {:?}", vlad.codec());
     println!("  container bytes:  {}", vlad.message().len());
+    // the advanced state consumed leaf 0 of the XMSS pool. In a real
+    // deployment it is persisted here: the same leaf must never sign
+    // twice, and `VladError::StatefulKey` keeps the stateless path from
+    // signing an XMSS key.
 }

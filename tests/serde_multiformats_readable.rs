@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
+#![cfg(not(feature = "pqc"))]
 //! The serde pass of the multiformats wire form: the human-readable
 //! formats
 //!
 //! Human-readable formats carry the struct of the multisig, for example
 //! `{"multisig": ...}`. This target needs the `serde` and `multiformats`
 //! features.
+//!
+//! The target signs every fixture with the classical test key, so under
+//! the `pqc` profile the target compiles empty: the `pqc` checks run in
+//! `tests/checks.rs`.
 
 use multi_key::{EncodedMultikey, Multikey};
 use multi_trait::Null;
