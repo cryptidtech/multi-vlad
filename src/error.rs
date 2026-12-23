@@ -76,7 +76,7 @@ pub enum VladError {
     PoolNotTwoLeaves,
     /// The null VLAD carries nothing to verify
     ///
-    /// [`Vlad::null`](crate::Vlad::null) is the sentinel the decode keeps
+    /// The null VLAD is the sentinel the decode keeps
     /// and [`crate::Vlad::validate`] accepts, so a placeholder can ride
     /// the wire. [`crate::Vlad::verify`] and the [`crate::Builder`]
     /// reject the sentinel: it carries no signature, so nothing about it

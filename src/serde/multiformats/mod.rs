@@ -26,7 +26,7 @@
 //! bytes, strict about trailing bytes. One multiformats byte string is
 //! one VLAD, so the exact-slice `TryFrom` form rejects the trailing
 //! bytes through the same `TrailingData` rule, and the
-//! [`TryDecodeFrom`] form keeps the stream semantics.
+//! [`multi_trait::TryDecodeFrom`] form keeps the stream semantics.
 
 use crate::{Error, Vlad, VladError};
 use multi_codec::Codec;
@@ -45,12 +45,14 @@ pub(crate) fn to_wire(value: &Vlad) -> Vec<u8> {
 ///
 /// One serialized value is exactly one Vlad, so an input that carries
 /// trailing bytes behind the multisig rejects. A stream that may carry
-/// more values behind one Vlad keeps using the [`TryDecodeFrom`] form,
+/// more values behind one Vlad keeps using the
+/// [`multi_trait::TryDecodeFrom`] form,
 /// which returns the remaining bytes.
 ///
 /// # Errors
 ///
-/// Returns the errors of the [`TryDecodeFrom`] decode of a Vlad: a missing
+/// Returns the errors of the [`multi_trait::TryDecodeFrom`] decode of a
+/// Vlad: a missing
 /// or foreign sigil, a multisig that does not decode, a combined signature
 /// whose message is empty, a message that is not the multiproof container
 /// form, and `multi_codec::Error::TrailingData` for an input that
