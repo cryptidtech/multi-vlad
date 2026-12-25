@@ -54,6 +54,16 @@ pub enum VladError {
     /// the length it carried in the field.
     #[error("the vlad commit digest carries {0} octets, not 64")]
     CommitDigestLength(usize),
+    /// The commit digest of a Vlad rides a codec outside the allowlist
+    ///
+    /// Every VLAD digests its commit under one codec of
+    /// [`crate::vlad::COMMIT_DIGEST_CODECS`], in every build, so a VLAD is
+    /// canonical given its codec. A digest of another codec rejects at
+    /// the decode, at [`crate::Vlad::validate`], at
+    /// [`crate::vlad::commit_digest`], and at the builder, with the codec
+    /// in the field.
+    #[error("the vlad commit digest rides the codec {0}, outside the allowlist")]
+    CommitDigestCodec(Codec),
     /// The commit does not hash to the digest the Vlad carries
     ///
     /// [`crate::Vlad::check_commit`] recomputes the digest of the

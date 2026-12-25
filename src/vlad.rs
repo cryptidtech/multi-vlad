@@ -97,33 +97,63 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
     Ok(())
 }
 
+/// the hash codecs a commit digest rides
+///
+/// The five 512-bit rows a VLAD digests its commit under, in every build:
+/// BLAKE3 and SHAKE256 at the 64-octet output, and SHA2-512, SHA3-512,
+/// and BLAKE2b-512 at their fixed output. The list is the crate's own
+/// and gates every feature set the same way, so a VLAD is canonical
+/// given its codec: one commit and one codec of the list name one VLAD,
+/// and a digest of a codec outside the list rejects at the decode, at
+/// [`Vlad::validate`], at [`commit_digest`], and at the builder, whatever
+/// the multi-hash build serves.
+pub const COMMIT_DIGEST_CODECS: [Codec; 5] = [
+    Codec::Blake3,
+    Codec::Shake256,
+    Codec::Sha2512,
+    Codec::Sha3512,
+    Codec::Blake2B512,
+];
+
 /// the commit digest of one combined identity commit
 ///
 /// The digest is the multihash of the canonical multiformats bytes of
-/// `commit` under `codec`, at the [`COMMIT_DIGEST_LEN`] output: the fixed
-/// output of a 512-bit row, or the 64-octet output of an XOF row. The
-/// digest a VLAD carries is this value, so a verifier recomputes it from
-/// the commit it holds and compares.
+/// `commit` under `codec`, one of [`COMMIT_DIGEST_CODECS`], at the
+/// [`COMMIT_DIGEST_LEN`] output: the fixed output of a 512-bit row, or
+/// the 64-octet output of an XOF row. The digest a VLAD carries is this
+/// value, so a verifier recomputes it from the commit it holds and
+/// compares.
 ///
 /// # Errors
 ///
-/// Returns the multi-hash rejection of a codec that is not a hash codec,
-/// that the build does not serve, or whose fixed output is not
-/// [`COMMIT_DIGEST_LEN`] octets.
+/// Returns [`VladError::CommitDigestCodec`] for a codec outside
+/// [`COMMIT_DIGEST_CODECS`], and the multi-hash rejection of a codec the
+/// build does not serve.
 pub fn commit_digest(commit: &Multisig, codec: Codec) -> Result<Multihash, Error> {
+    check_commit_digest_codec(codec)?;
     let mut builder = MultihashBuilder::new(codec)?;
     builder.update(Vec::from(commit));
-    if matches!(codec, Codec::Blake3 | Codec::Shake128 | Codec::Shake256) {
+    if matches!(codec, Codec::Blake3 | Codec::Shake256) {
         builder.output_len(COMMIT_DIGEST_LEN);
     }
     let digest = builder.try_build()?;
-    check_commit_digest_length(&digest)?;
+    check_commit_digest(&digest)?;
     Ok(digest)
 }
 
-/// the length rule of the commit digest: every digest carries
-/// [`COMMIT_DIGEST_LEN`] octets
-fn check_commit_digest_length(digest: &Multihash) -> Result<(), VladError> {
+/// the codec rule of the commit digest: every digest rides one codec of
+/// [`COMMIT_DIGEST_CODECS`]
+fn check_commit_digest_codec(codec: Codec) -> Result<(), VladError> {
+    if !COMMIT_DIGEST_CODECS.contains(&codec) {
+        return Err(VladError::CommitDigestCodec(codec));
+    }
+    Ok(())
+}
+
+/// the form rules of the commit digest: one codec of
+/// [`COMMIT_DIGEST_CODECS`], and [`COMMIT_DIGEST_LEN`] octets
+fn check_commit_digest(digest: &Multihash) -> Result<(), VladError> {
+    check_commit_digest_codec(digest.codec())?;
     let len = digest.as_ref().len();
     if len != COMMIT_DIGEST_LEN {
         return Err(VladError::CommitDigestLength(len));
@@ -131,20 +161,56 @@ fn check_commit_digest_length(digest: &Multihash) -> Result<(), VladError> {
     Ok(())
 }
 
-/// the merkle-Lamport private-key codecs the `pqc` profile accepts
+/// the signature codec one merkle-Lamport public key verifies
 ///
-/// The seven 384/512-bit hash rows the profile settles on: sha2-384,
-/// sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, and shake256.
-/// XMSS, the 256-bit rows, shake128, the classical schemes, the hybrids,
-/// and the NIST post-quantum signing schemes reject.
+/// [`multi_key::signature_codec`] maps the private rows alone, and a
+/// verifier of a published log holds the public key, so the map of the
+/// public rows lives here. The private rows and every other scheme fall
+/// through to [`multi_key::signature_codec`].
+fn key_signature_codec(mk: &Multikey) -> Result<Codec, Error> {
+    let sig = match mk.codec() {
+        Codec::LamportMerkleSha3256Pub => Codec::LamportMerkleSha3256Sig,
+        Codec::LamportMerkleSha3384Pub => Codec::LamportMerkleSha3384Sig,
+        Codec::LamportMerkleSha3512Pub => Codec::LamportMerkleSha3512Sig,
+        Codec::LamportMerkleSha2256Pub => Codec::LamportMerkleSha2256Sig,
+        Codec::LamportMerkleSha2384Pub => Codec::LamportMerkleSha2384Sig,
+        Codec::LamportMerkleSha2512Pub => Codec::LamportMerkleSha2512Sig,
+        Codec::LamportMerkleBlake2B512Pub => Codec::LamportMerkleBlake2B512Sig,
+        Codec::LamportMerkleBlake2S256Pub => Codec::LamportMerkleBlake2S256Sig,
+        Codec::LamportMerkleBlake3256Pub => Codec::LamportMerkleBlake3256Sig,
+        Codec::LamportMerkleBlake3512Pub => Codec::LamportMerkleBlake3512Sig,
+        Codec::LamportMerkleShake128Pub => Codec::LamportMerkleShake128Sig,
+        Codec::LamportMerkleShake256Pub => Codec::LamportMerkleShake256Sig,
+        _ => signature_codec(mk)?,
+    };
+    Ok(sig)
+}
+
+/// the merkle-Lamport key codecs the `pqc` profile accepts
+///
+/// The public and private rows of the seven 384/512-bit hash rows the
+/// profile settles on: sha2-384, sha2-512, sha3-384, sha3-512,
+/// blake2b-512, blake3-512, and shake256. XMSS, the 256-bit rows,
+/// shake128, the classical schemes, the hybrids, and the NIST
+/// post-quantum signing schemes reject. The build paths sign with the
+/// private rows; the verify path takes either row, because a published
+/// log carries the public key alone and the ceremony destroys the
+/// private one.
 #[cfg(feature = "pqc")]
-const PQC_KEY_CODECS: [Codec; 7] = [
+const PQC_KEY_CODECS: [Codec; 14] = [
+    Codec::LamportMerkleSha2384Pub,
     Codec::LamportMerkleSha2384Priv,
+    Codec::LamportMerkleSha2512Pub,
     Codec::LamportMerkleSha2512Priv,
+    Codec::LamportMerkleSha3384Pub,
     Codec::LamportMerkleSha3384Priv,
+    Codec::LamportMerkleSha3512Pub,
     Codec::LamportMerkleSha3512Priv,
+    Codec::LamportMerkleBlake2B512Pub,
     Codec::LamportMerkleBlake2B512Priv,
+    Codec::LamportMerkleBlake3512Pub,
     Codec::LamportMerkleBlake3512Priv,
+    Codec::LamportMerkleShake256Pub,
     Codec::LamportMerkleShake256Priv,
 ];
 
@@ -164,13 +230,13 @@ const PQC_SIG_CODECS: [Codec; 7] = [
     Codec::LamportMerkleShake256Sig,
 ];
 
-/// the `pqc` key gate the verify and build paths run
+/// the `pqc` key codec gate the verify path runs
 ///
 /// The gate rejects every key codec outside [`PQC_KEY_CODECS`] with
-/// [`VladError::KeyNotAllowed`]. For an allowed key the merkle tree state
-/// must read depth `1` — the two-leaf Lamport² pool the ephemeral
-/// identity key spends — and a deeper tree rejects with
-/// [`VladError::KeyNotAllowed`] before any sign call consumes a leaf.
+/// [`VladError::KeyNotAllowed`]. The depth of the identity commit is the
+/// commit's own attribute, which [`pqc_commit_gate`] holds to `1` before
+/// this gate runs, so the verify path reads no tree state off the key: a
+/// public key carries none, and the verify path takes the public key.
 ///
 /// The gate runs on the keys only. The decode stays permissive: a VLAD
 /// whose commit rides a codec the gate refuses keeps decoding, and the
@@ -180,6 +246,18 @@ fn pqc_key_gate(mk: &Multikey) -> Result<(), Error> {
     if !PQC_KEY_CODECS.contains(&mk.codec()) {
         return Err(VladError::KeyNotAllowed(mk.codec()).into());
     }
+    Ok(())
+}
+
+/// the `pqc` signing-key gate the build paths run
+///
+/// The gate runs [`pqc_key_gate`] and then holds the merkle tree state of
+/// the signing key to depth `1` — the two-leaf Lamport² pool the
+/// ephemeral identity key spends — so a deeper tree rejects with
+/// [`VladError::KeyNotAllowed`] before any sign call consumes a leaf.
+#[cfg(feature = "pqc")]
+fn pqc_signing_key_gate(mk: &Multikey) -> Result<(), Error> {
+    pqc_key_gate(mk)?;
     let mv = ViewBuilder::new(mk).merkle_state().build()?;
     if mv.depth()? != 1 {
         return Err(VladError::KeyNotAllowed(mk.codec()).into());
@@ -293,21 +371,27 @@ impl Vlad {
     /// Construct a `Vlad` from its container message and its commit digest.
     ///
     /// The message must hold the multiproof container and the digest must
-    /// be the [`commit_digest`] of the combined commit over it. Call
-    /// [`Vlad::validate`] after construction to enforce the container-form
-    /// and digest-length invariants, and [`Vlad::check_commit`] to bind a
-    /// commit to the VLAD.
+    /// be the [`commit_digest`] of the combined commit over it. The
+    /// constructor runs the structural rules of [`Vlad::validate`] — the
+    /// container form, the digest codec, and the digest length — so a
+    /// constructed VLAD is always a valid one; [`Vlad::check_commit`]
+    /// binds a commit to it.
     ///
     /// This constructor is intended for callers that hold the two parts
     /// already, such as a decoder. [`Vlad::from_commit`] builds the VLAD of
     /// a commit, and the [`Builder`] is the preferred path for most
     /// callers.
-    #[must_use]
-    pub fn new(message: &[u8], commit: Multihash) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation errors of [`Vlad::validate`].
+    pub fn new(message: &[u8], commit: Multihash) -> Result<Self, Error> {
+        let vlad = Self {
             message: message.to_vec(),
             commit,
-        }
+        };
+        vlad.validate()?;
+        Ok(vlad)
     }
 
     /// The VLAD one combined identity commit mints, under the commit digest
@@ -336,7 +420,8 @@ impl Vlad {
     }
 
     /// Validate that the message carries the multiproof container form and
-    /// the commit digest carries [`COMMIT_DIGEST_LEN`] octets.
+    /// the commit digest rides one codec of [`COMMIT_DIGEST_CODECS`] at
+    /// [`COMMIT_DIGEST_LEN`] octets.
     ///
     /// Null Vlads are exempt from validation (sentinel value).
     ///
@@ -351,15 +436,17 @@ impl Vlad {
     /// whose leading varuint is not the multiproof-evidence sigil and
     /// whose second varuint is not the container version tag `66`, and
     /// an empty message the same way. Returns
-    /// [`VladError::CommitDigestLength`] for a digest of another length
-    /// than [`COMMIT_DIGEST_LEN`].
+    /// [`VladError::CommitDigestCodec`] for a digest of a codec outside
+    /// [`COMMIT_DIGEST_CODECS`], and [`VladError::CommitDigestLength`] for
+    /// a digest of another length than [`COMMIT_DIGEST_LEN`].
     pub fn validate(&self) -> Result<(), Error> {
         self.check_structure()?;
         Ok(())
     }
 
     /// the structural rules the decode and the validation share: the null
-    /// sentinel, the container form, and the digest length
+    /// sentinel, the container form, the digest codec, and the digest
+    /// length
     pub(crate) fn check_structure(&self) -> Result<(), VladError> {
         // the null sentinel is a valid value
         if self.is_null() {
@@ -367,7 +454,7 @@ impl Vlad {
         }
         // validate the message is the multiproof container form
         check_container_form(&self.message)?;
-        check_commit_digest_length(&self.commit)
+        check_commit_digest(&self.commit)
     }
 
     /// Check that `commit` is the combined identity commit the VLAD names.
@@ -427,15 +514,22 @@ impl Vlad {
     ///
     /// The path runs [`Vlad::check_commit`] first, then pins the algorithm:
     /// the signature codec the commit carries must be the signature codec
-    /// [`multi_key::signature_codec`] reports for `mk`. A mismatch rejects
-    /// with [`VladError::CodecMismatch`] before any signature check. The
-    /// signature check then proves the VLAD was created by someone who
-    /// held the private half of `mk`.
+    /// `mk` verifies — the codec [`multi_key::signature_codec`] reports
+    /// for a private key, or the signature row of a merkle-Lamport public
+    /// key. A mismatch rejects with [`VladError::CodecMismatch`] before
+    /// any signature check. The signature check then proves the VLAD was
+    /// created by someone who held the private half of `mk`.
+    ///
+    /// `mk` is the public key or the private key. A published log carries
+    /// the public key alone, and the genesis ceremony destroys the private
+    /// one, so the verify path takes the public key and reads no tree
+    /// state off it: the depth of the commit is the commit's own
+    /// attribute.
     ///
     /// Under the `pqc` feature the key gates through the allowlist: only
-    /// the merkle-Lamport private keys of the seven 384/512-bit hash rows
-    /// verify a VLAD, and a key codec outside the list rejects with
-    /// [`VladError::KeyNotAllowed`].
+    /// the merkle-Lamport keys of the seven 384/512-bit hash rows, public
+    /// or private, verify a VLAD, and a key codec outside the list rejects
+    /// with [`VladError::KeyNotAllowed`].
     ///
     /// # Errors
     ///
@@ -451,8 +545,8 @@ impl Vlad {
         #[cfg(feature = "pqc")]
         pqc_key_gate(mk)?;
         // the signature codec of the commit must be the signature codec
-        // the key can produce
-        let key_codec = signature_codec(mk)?;
+        // the key verifies
+        let key_codec = key_signature_codec(mk)?;
         let sig_codec = commit.codec();
         if sig_codec != key_codec {
             return Err(VladError::CodecMismatch {
@@ -622,7 +716,7 @@ impl Builder {
         // under the `pqc` feature the allowlist gates the key before the
         // stateful rejection runs, so the error names the profile in force
         #[cfg(feature = "pqc")]
-        pqc_key_gate(mk)?;
+        pqc_signing_key_gate(mk)?;
         // the stateless path cannot consume leaf state: a stateful key
         // codec rejects before any sign call
         if is_stateful_key_codec(mk.codec()) {
@@ -667,7 +761,7 @@ impl Builder {
         // under the `pqc` feature the allowlist gates the key and its tree
         // depth before any leaf is consumed
         #[cfg(feature = "pqc")]
-        pqc_key_gate(mk)?;
+        pqc_signing_key_gate(mk)?;
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
         let (commit, advanced) = sv.sign_advance(msg, true, None)?;
@@ -738,7 +832,7 @@ pub fn try_build_genesis_ceremony(
     // under the `pqc` feature the allowlist gates the ceremony key and
     // its tree depth before any leaf is consumed
     #[cfg(feature = "pqc")]
-    pqc_key_gate(mk)?;
+    pqc_signing_key_gate(mk)?;
 
     // the pool preflight: the ceremony consumes from leaf 0, so a next
     // index above zero names a leaf at or below the high-water mark, and
@@ -1050,30 +1144,66 @@ mod tests {
         assert_eq!(sha.commit().codec(), Codec::Sha2512);
         sha.check_commit(&commit).unwrap();
 
-        // a 256-bit row cannot carry the 64-octet digest
-        assert!(matches!(
-            Vlad::from_commit(&commit, Codec::Sha2256),
-            Err(Error::Vlad(VladError::CommitDigestLength(32)))
-        ));
+        // a codec outside the allowlist mints no VLAD: a 256-bit row, and
+        // SHAKE128, whose output the builder could stretch to 64 octets
+        for codec in [Codec::Sha2256, Codec::Shake128] {
+            assert!(matches!(
+                Vlad::from_commit(&commit, codec),
+                Err(Error::Vlad(VladError::CommitDigestCodec(rejected))) if rejected == codec
+            ));
+        }
+        // every allowed codec mints one VLAD, canonical given the codec
+        for codec in COMMIT_DIGEST_CODECS {
+            let minted = Vlad::from_commit(&commit, codec).unwrap();
+            assert_eq!(minted.commit().codec(), codec);
+            assert_eq!(minted.commit().as_ref().len(), COMMIT_DIGEST_LEN);
+            assert_eq!(Vlad::from_commit(&commit, codec).unwrap(), minted);
+            minted.check_commit(&commit).unwrap();
+        }
     }
 
-    /// Helper: one 32-octet digest, the wire of a sha2-256 multihash
-    /// over fixed bytes. The `pqc` multi-hash build serves no 256-bit
-    /// builder, so the helper decodes the wire form instead.
+    /// Helper: one 32-octet digest of an allowed codec, the wire of a
+    /// BLAKE3 multihash over fixed bytes. The `pqc` multi-hash build
+    /// serves no 32-octet builder, so the helper decodes the wire form
+    /// instead.
     fn short_digest() -> Multihash {
-        let mut wire = vec![0x12u8, 0x20];
+        let mut wire = vec![0x1eu8, 0x20];
         wire.extend_from_slice(&[0x55; 32]);
         Multihash::try_decode_from(&wire).unwrap().0
     }
 
+    /// Helper: one 64-octet digest of a codec outside the allowlist, the
+    /// wire of a SHAKE128 multihash over fixed bytes
+    fn foreign_digest() -> Multihash {
+        let mut wire = vec![0x18u8, 0x40];
+        wire.extend_from_slice(&[0x55; 64]);
+        Multihash::try_decode_from(&wire).unwrap().0
+    }
+
     #[test]
-    fn test_validate_rejects_a_short_digest() {
-        let short = short_digest();
-        let vlad = Vlad::new(&test_container_message(), short);
+    fn test_new_rejects_a_short_or_foreign_digest() {
         assert!(matches!(
-            vlad.validate(),
+            Vlad::new(&test_container_message(), short_digest()),
             Err(Error::Vlad(VladError::CommitDigestLength(32)))
         ));
+        assert!(matches!(
+            Vlad::new(&test_container_message(), foreign_digest()),
+            Err(Error::Vlad(VladError::CommitDigestCodec(Codec::Shake128)))
+        ));
+        assert!(matches!(
+            Vlad::new(b"not a container", test_digest()),
+            Err(Error::Vlad(VladError::ContainerForm))
+        ));
+        let vlad = Vlad::new(&test_container_message(), test_digest()).unwrap();
+        vlad.validate().unwrap();
+        assert_eq!(vlad.commit(), &test_digest());
+    }
+
+    /// Helper: one 64-octet digest over fixed bytes
+    fn test_digest() -> Multihash {
+        let mut builder = MultihashBuilder::new(Codec::Sha2512).unwrap();
+        builder.update(b"digest");
+        builder.try_build().unwrap()
     }
 
     #[test]
@@ -1212,16 +1342,74 @@ mod tests {
 
     #[cfg(not(feature = "pqc"))]
     #[test]
-    fn test_builder_rejects_a_256_bit_commit_codec() {
+    fn test_builder_rejects_a_commit_codec_outside_the_allowlist() {
         let mk = test_signing_key();
-        let result = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_container_message())
-            .with_commit_codec(Codec::Sha2256)
-            .try_build();
+        for codec in [Codec::Sha2256, Codec::Shake128] {
+            let result = Builder::default()
+                .with_signing_key(&mk)
+                .with_message(&test_container_message())
+                .with_commit_codec(codec)
+                .try_build();
+            assert!(matches!(
+                result,
+                Err(Error::Vlad(VladError::CommitDigestCodec(rejected))) if rejected == codec
+            ));
+        }
+    }
+
+    #[cfg(not(feature = "pqc"))]
+    #[test]
+    fn test_verify_takes_the_public_key() {
+        // the ceremony key is private and destroyed after the ceremony: a
+        // verifier holds the public key alone, and verify pins the codec
+        // and checks the signature over it
+        let mk = ephemeral_depth_1_key();
+        let public = ViewBuilder::new(&mk)
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        assert_eq!(public.codec(), Codec::LamportMerkleBlake3256Pub);
+        let (Minted { vlad, commit }, leaf_1) =
+            ceremony(&mk, &test_container_message(), &test_leaf_1_message()).unwrap();
+        vlad.verify(&commit, &public).unwrap();
+        vlad.verify(&commit, &mk).unwrap();
+        // the detached leaf-1 signature is not the commit
         assert!(matches!(
-            result,
-            Err(Error::Vlad(VladError::CommitDigestLength(32)))
+            vlad.verify(&leaf_1, &public),
+            Err(Error::Vlad(VladError::NotCombined))
+        ));
+        // another public key of the same row rejects at the signature
+        let other = ViewBuilder::new(&ephemeral_depth_1_key())
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        assert!(vlad.verify(&commit, &other).is_err());
+        // a public key of another row rejects at the codec pin
+        let mut rng = rand::rng();
+        let shake = multi_key::Builder::new_from_random_bytes_with_depth(
+            Codec::LamportMerkleShake256Priv,
+            1,
+            &mut rng,
+        )
+        .unwrap()
+        .try_build()
+        .unwrap();
+        let shake_public = ViewBuilder::new(&shake)
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        assert!(matches!(
+            vlad.verify(&commit, &shake_public),
+            Err(Error::Vlad(VladError::CodecMismatch {
+                signature: Codec::LamportMerkleBlake3256Sig,
+                key: Codec::LamportMerkleShake256Sig,
+            }))
         ));
     }
 
@@ -1232,14 +1420,6 @@ mod tests {
         v.extend_from_slice(&multi_util::Varbytes::new(message.to_vec()).encode_into());
         v.extend_from_slice(&Vec::from(digest));
         v
-    }
-
-    /// Helper: one 64-octet digest over fixed bytes
-    #[cfg(feature = "multiformats")]
-    fn test_digest() -> Multihash {
-        let mut builder = MultihashBuilder::new(Codec::Sha2512).unwrap();
-        builder.update(b"digest");
-        builder.try_build().unwrap()
     }
 
     #[cfg(feature = "multiformats")]
@@ -1271,12 +1451,18 @@ mod tests {
 
     #[cfg(feature = "multiformats")]
     #[test]
-    fn test_decode_rejects_a_short_digest() {
-        let short = short_digest();
-        let result = Vlad::try_from(hand_wire(&test_container_message(), &short).as_slice());
+    fn test_decode_rejects_a_short_or_foreign_digest() {
+        let result =
+            Vlad::try_from(hand_wire(&test_container_message(), &short_digest()).as_slice());
         assert!(matches!(
             result,
             Err(Error::Vlad(VladError::CommitDigestLength(32)))
+        ));
+        let result =
+            Vlad::try_from(hand_wire(&test_container_message(), &foreign_digest()).as_slice());
+        assert!(matches!(
+            result,
+            Err(Error::Vlad(VladError::CommitDigestCodec(Codec::Shake128)))
         ));
     }
 

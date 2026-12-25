@@ -323,3 +323,58 @@ fn test_the_genesis_ceremony_mints_under_pqc() {
     assert_eq!(leaf_1.message.len(), 0);
     assert_eq!(leaf_1.depth(), Some(1));
 }
+
+#[cfg(feature = "pqc")]
+#[test]
+fn test_under_pqc_verify_takes_the_public_key_after_the_ceremony() {
+    // the ceremony destroys the private ephemeral: a verifier of a
+    // published log holds the public key alone, whose codec the pqc gate
+    // admits, and the commit's own depth attribute is the depth the gate
+    // reads
+    let ceremony_key = blake3_512_depth_1_key();
+    let public = ViewBuilder::new(&ceremony_key)
+        .conv()
+        .build()
+        .unwrap()
+        .to_public_key()
+        .unwrap();
+    assert_eq!(public.codec(), Codec::LamportMerkleBlake3512Pub);
+    let msg = container(&[0x0a, 0x0b, 0x0c]);
+    let leaf_1_message = container(&[0x11, 0x22, 0x33]);
+    let (Minted { vlad, commit }, leaf_1) =
+        try_build_genesis_ceremony(&ceremony_key, &msg, &leaf_1_message, DEFAULT_COMMIT_CODEC)
+            .unwrap();
+    drop(ceremony_key);
+    vlad.verify(&commit, &public).unwrap();
+
+    // the detached leaf-1 signature is no commit, and a public key of
+    // another ceremony rejects at the signature
+    assert!(matches!(
+        vlad.verify(&leaf_1, &public),
+        Err(Error::Vlad(VladError::NotCombined))
+    ));
+    let other = ViewBuilder::new(&blake3_512_depth_1_key())
+        .conv()
+        .build()
+        .unwrap()
+        .to_public_key()
+        .unwrap();
+    assert!(vlad.verify(&commit, &other).is_err());
+
+    // a public key outside the allowlist rejects at the key gate
+    let mut rng = rand::rng();
+    let mldsa = MkBuilder::new_from_random_bytes(Codec::MlDsa65Priv, &mut rng)
+        .unwrap()
+        .try_build()
+        .unwrap();
+    let mldsa_public = ViewBuilder::new(&mldsa)
+        .conv()
+        .build()
+        .unwrap()
+        .to_public_key()
+        .unwrap();
+    assert!(matches!(
+        vlad.verify(&commit, &mldsa_public),
+        Err(Error::Vlad(VladError::KeyNotAllowed(Codec::MlDsa65Pub)))
+    ));
+}

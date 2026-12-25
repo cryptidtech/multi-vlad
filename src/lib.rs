@@ -24,9 +24,12 @@
 //! `81 80 c1 06 42`. The commit digest is the multihash of the canonical
 //! bytes of the combined `Multisig` an ephemeral key pair signed over the
 //! container bytes. The `Vlad` validates that the message carries the
-//! container form and that the digest carries 64 octets, and
-//! [`Vlad::check_commit`] binds a commit to the VLAD: the commit embeds
-//! the message and hashes to the digest. The form check reads the container sigil and the
+//! container form and that the digest rides one codec of
+//! [`COMMIT_DIGEST_CODECS`] at 64 octets — so a VLAD is canonical given its
+//! codec — and [`Vlad::check_commit`] binds a commit to the VLAD: the commit
+//! embeds the message and hashes to the digest. [`Vlad::verify`] takes the
+//! public key or the private key, because a published log carries the
+//! public key alone. The form check reads the container sigil and the
 //! version tag only; the purpose, the family, the public
 //! values, and the transcript are the business of whoever produces the
 //! container and of the executor that runs it.
@@ -125,8 +128,9 @@ pub use error::{Error, VladError};
 /// Vlad content identifier types
 pub mod vlad;
 pub use vlad::{
-    Builder, COMMIT_DIGEST_LEN, CONTAINER_SIGIL, CONTAINER_VERSION, DEFAULT_COMMIT_CODEC,
-    EncodedVlad, Minted, Vlad, commit_digest, container, try_build_genesis_ceremony,
+    Builder, COMMIT_DIGEST_CODECS, COMMIT_DIGEST_LEN, CONTAINER_SIGIL, CONTAINER_VERSION,
+    DEFAULT_COMMIT_CODEC, EncodedVlad, Minted, Vlad, commit_digest, container,
+    try_build_genesis_ceremony,
 };
 
 /// The wire form and the serde traits of the crate

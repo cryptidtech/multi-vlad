@@ -65,16 +65,13 @@ impl<'de> Deserialize<'de> for Vlad {
                 }
                 let message = message.ok_or_else(|| Error::missing_field("message"))?;
                 let commit = commit.ok_or_else(|| Error::missing_field("commit"))?;
-                let vlad = Vlad::new(&message, commit);
-                // the readable form carries the structural rules the
-                // decode shares: the null sentinel, the container form,
-                // and the digest length. `Vlad::check_commit` runs the
-                // `pqc` allowlist over the commit, so the parse of a vlad
-                // whose commit rides a codec the profile refuses stays
+                // the constructor carries the structural rules the decode
+                // shares: the null sentinel, the container form, the digest
+                // codec, and the digest length. `Vlad::check_commit` runs
+                // the `pqc` allowlist over the commit, so the parse of a
+                // vlad whose commit rides a codec the profile refuses stays
                 // permissive.
-                vlad.check_structure()
-                    .map_err(|e| Error::custom(e.to_string()))?;
-                Ok(vlad)
+                Vlad::new(&message, commit).map_err(|e| Error::custom(e.to_string()))
             }
         }
 

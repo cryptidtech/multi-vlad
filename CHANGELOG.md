@@ -67,13 +67,25 @@ commit whose embedded message is not the VLAD's.
   public key alone can bind the commit and run its own signature check.
 - `commit_digest(&Multisig, Codec)`: the digest rule of a commit, at the
   64-octet output.
-- `COMMIT_DIGEST_LEN` (64) and `DEFAULT_COMMIT_CODEC` (BLAKE3).
+- `COMMIT_DIGEST_CODECS`: the five codecs a commit digest rides (BLAKE3,
+  SHAKE256, SHA2-512, SHA3-512, BLAKE2b-512), enforced at the decode, the
+  validation, the digest, and the builder in every build, so a VLAD is
+  canonical given its codec. `COMMIT_DIGEST_LEN` (64) and
+  `DEFAULT_COMMIT_CODEC` (BLAKE3).
+- **`Vlad::verify` takes the public key.** The `pqc` key gate admits the
+  public and the private rows of the seven hash rows and reads the depth
+  off the commit's own attribute, and the codec pin maps the
+  merkle-Lamport public rows to their signature rows, so a verifier of a
+  published log — whose ceremony destroyed the private ephemeral —
+  verifies the commit with the public key alone.
+- `Vlad::new` validates: it returns `Result` and runs the structural
+  rules, so a constructed VLAD is always a valid one.
 - `Builder::with_commit_codec(Codec)`: the digest codec of the build.
-- The `VladError` variants `CommitDigestLength(usize)`, `CommitMismatch`,
-  and `MessageMismatch`, and the `Error` variants `Multihash` and
-  `Multiutil`.
-- The `multi-hash` dependency (`blake3`, `sha2`), already in the tree
-  through multi-key.
+- The `VladError` variants `CommitDigestLength(usize)`,
+  `CommitDigestCodec(Codec)`, `CommitMismatch`, and `MessageMismatch`, and
+  the `Error` variants `Multihash` and `Multiutil`.
+- The `multi-hash` dependency (`blake2`, `blake3`, `sha2`, `sha3`, `shake`),
+  already in the tree through multi-key.
 
 ## [0.10.0] - 2026-12-22
 
