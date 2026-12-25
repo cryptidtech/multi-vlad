@@ -4,7 +4,7 @@ use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder, signature_codec};
-use multi_sig::Multisig;
+use multi_sig::{AttrId, Multisig};
 use multi_trait::{Null, TryDecodeFrom};
 use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varuint};
 
@@ -79,6 +79,60 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
         return Err(VladError::ContainerForm);
     }
     Ok(())
+}
+
+/// the leaf-0 rule the validation runs on a merkle-Lamport signature
+///
+/// The vlad signature of a merkle-Lamport key is the one-leaf Lamport²
+/// identity commit: the ephemeral identity key carries exactly two leaves
+/// and the genesis ceremony spends leaf 0 on the combined commit. Only
+/// leaf 0 signs a vlad, so a vlad whose signature rode another leaf is a
+/// re-wrapped deep-tree signature — the detached authorization signature
+/// of a later run, rebundled as an identity commit — and rejects with
+/// [`VladError::LeafIndex`].
+///
+/// The consumed leaf rides byte 1 of the `SigData` attribute: the
+/// merkle-Lamport signature wire of the attribute opens with the tree
+/// depth and the leaf index the Merkle path authenticates, so the byte
+/// the rule reads sits inside the signed structure and a re-wrapped
+/// signature cannot rewrite it. The rule applies to the combined
+/// merkle-Lamport signature codecs in every build; a signature whose
+/// data attribute is short, missing, or of the share codecs is a
+/// malformed signature the signature check rejects, not a leaf the rule
+/// reads.
+fn check_leaf_zero(ms: &Multisig) -> Result<(), VladError> {
+    if !is_merkle_sig_codec(ms.codec()) {
+        return Ok(());
+    }
+    let Some(data) = ms.attributes.get(&AttrId::SigData) else {
+        return Ok(());
+    };
+    let Some(&index) = data.get(1) else {
+        return Ok(());
+    };
+    if index != 0 {
+        return Err(VladError::LeafIndex(index));
+    }
+    Ok(())
+}
+
+/// the combined signature codecs of the merkle-Lamport rows
+const fn is_merkle_sig_codec(codec: Codec) -> bool {
+    matches!(
+        codec,
+        Codec::LamportMerkleSha3256Sig
+            | Codec::LamportMerkleSha3384Sig
+            | Codec::LamportMerkleSha3512Sig
+            | Codec::LamportMerkleSha2256Sig
+            | Codec::LamportMerkleSha2384Sig
+            | Codec::LamportMerkleSha2512Sig
+            | Codec::LamportMerkleBlake2B512Sig
+            | Codec::LamportMerkleBlake2S256Sig
+            | Codec::LamportMerkleBlake3256Sig
+            | Codec::LamportMerkleBlake3512Sig
+            | Codec::LamportMerkleShake128Sig
+            | Codec::LamportMerkleShake256Sig
+    )
 }
 
 /// the merkle-Lamport private-key codecs the `pqc` profile accepts
@@ -254,6 +308,10 @@ impl Vlad {
     /// or of a depth other than `1`.
     pub fn validate(&self) -> Result<(), Error> {
         self.check_structure()?;
+        // the leaf-0 rule of the merkle-Lamport signature runs in every
+        // build: only leaf 0 signs a vlad, so the re-wrapped deep-tree
+        // signature rejects before the allowlist gates anything
+        check_leaf_zero(&self.0)?;
         // under the `pqc` feature the signature codec and its depth gate:
         // the null sentinel stays exempt, the decode rejects nothing here
         #[cfg(feature = "pqc")]

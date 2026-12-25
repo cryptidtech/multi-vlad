@@ -123,6 +123,11 @@ name = "security_pins"
 path = "tests/security_pins.rs"
 required-features = ["multiformats"]
 
+[[test]]
+name = "kat_pins"
+path = "tests/kat_pins.rs"
+required-features = ["multiformats"]
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
