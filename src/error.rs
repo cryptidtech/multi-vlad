@@ -123,6 +123,41 @@ pub enum VladError {
     /// gate runs before any sign call.
     #[error("a stateful key codec rejects the stateless builder: {0}")]
     StatefulKey(Codec),
+    /// The consumed leaf of the merkle-Lamport signature is not leaf 0
+    ///
+    /// The vlad signature of a merkle-Lamport key is the one-leaf Lamport²
+    /// identity commit: the ephemeral identity key carries exactly two
+    /// leaves, the genesis ceremony spends leaf 0 on the combined commit,
+    /// and leaf 1 on the detached genesis authorization signature. Only
+    /// leaf 0 signs a vlad, so a vlad whose signature rode another leaf
+    /// would be a re-wrapped authorization signature, not an identity
+    /// commit. The consumed leaf rides byte 1 of the `SigData` attribute:
+    /// the merkle-Lamport signature wire opens with the tree depth and
+    /// the consumed leaf index that the Merkle path authenticates, so the
+    /// byte the check reads sits inside the signed structure and a
+    /// re-wrapped signature cannot rewrite it. The index rides in the
+    /// field.
+    #[error("a merkle-lamport vlad signature rides leaf {0}, but only leaf 0 signs a vlad")]
+    LeafIndex(u8),
+    /// The vlad signature carries an attribute outside the set of a
+    /// combined vlad signature
+    ///
+    /// A combined vlad signature carries exactly two attributes: the
+    /// `SigData` attribute the signature wire rides in and the `Depth`
+    /// attribute the merkle-Lamport mint stamps (one raw byte). The set
+    /// is the same in the `pqc`, classic, and `fips` builds — the mint
+    /// writes the same two in every build — so the feature set of the
+    /// build changes nothing about what decodes. An attribute outside the
+    /// set rejects with the attribute's name in the field, and the
+    /// payload wrapper the threshold attributes never reach a vlad for
+    /// the same reason. The signature data or depth attribute the mint
+    /// would have written is the concern of the signature check it
+    /// feeds: a vlad whose set misses one is a malformed signature the
+    /// verify rejects.
+    #[error(
+        "a vlad signature carries the attribute {0} outside the set of a combined vlad signature"
+    )]
+    ExtraAttribute(&'static str),
 }
 
 impl Error {
@@ -141,6 +176,7 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use multi_sig::AttrId;
 
     #[test]
     fn test_error_kind() {
@@ -229,6 +265,27 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "a stateful key codec rejects the stateless builder: xmss-sha2-10-256-priv"
+        );
+    }
+
+    #[test]
+    fn test_leaf_index_error() {
+        let err = Error::Vlad(VladError::LeafIndex(1));
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a merkle-lamport vlad signature rides leaf 1, but only leaf 0 signs a vlad"
+        );
+    }
+
+    #[test]
+    fn test_extra_attribute_error() {
+        let err = Error::Vlad(VladError::ExtraAttribute(AttrId::Scheme.as_str()));
+        assert_eq!(err.kind(), "Vlad");
+        assert_eq!(
+            err.to_string(),
+            "a vlad signature carries the attribute scheme outside the set of a combined vlad \
+             signature"
         );
     }
 
