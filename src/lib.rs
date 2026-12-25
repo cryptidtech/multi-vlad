@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 //! # multi-vlad
 //!
-//! Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig`
-//! whose message holds a multiproof container and whose signature is
-//! over that container, signed by an ephemeral key pair.
+//! Verifiable Long-Lived Address (VLAD) implementation: a multiproof
+//! container and the digest of the combined identity commit an ephemeral
+//! key pair signed over that container.
 //!
 //! ## Overview
 //!
 //! This crate contains only the `Vlad` half of the former `bs-multicid`
 //! workspace crate. The `Cid` half lives in the standalone `multi-cid` crate.
 //! The split lets a downstream crate depend on only the type it needs:
-//! `multi-vlad` depends on `multi-key` and `multi-sig` but not on `multi-hash`,
-//! which was only required by `Cid`.
+//! `multi-vlad` depends on `multi-key` and `multi-sig` for the commit it
+//! names, and on `multi-hash` for the digest of that commit.
 //!
-//! ## The `Vlad(Multisig)` Construction
+//! ## The `Vlad` Construction
 //!
-//! A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message
-//! field holds a multiproof container: the container opens with the
+//! A `Vlad` carries two fields: the container message and the commit
+//! digest. The message holds a multiproof container: the container opens with the
 //! `multiproof-evidence` sigil (`0xd04001`), carries the container version
 //! tag `66` in its two-field header, and frames the
 //! container body the producer writes behind the header. The
 //! header-only container encodes as the five octets
-//! `81 80 c1 06 42`. The signature is over the container bytes, signed
-//! by an ephemeral key pair. The `Vlad` validates that the inner `Multisig`
-//! is combined (non-empty message) and that the message carries the
-//! container form. The form check reads the container sigil and the
+//! `81 80 c1 06 42`. The commit digest is the multihash of the canonical
+//! bytes of the combined `Multisig` an ephemeral key pair signed over the
+//! container bytes. The `Vlad` validates that the message carries the
+//! container form and that the digest rides one codec of
+//! [`COMMIT_DIGEST_CODECS`] at 64 octets — so a VLAD is canonical given its
+//! codec — and [`Vlad::check_commit`] binds a commit to the VLAD: the commit
+//! embeds the message and hashes to the digest. [`Vlad::verify`] takes the
+//! public key or the private key, because a published log carries the
+//! public key alone. The form check reads the container sigil and the
 //! version tag only; the purpose, the family, the public
 //! values, and the transcript are the business of whoever produces the
 //! container and of the executor that runs it.
@@ -32,9 +37,14 @@
 //! The goal is to avoid the anti-pattern of using public keys as identifiers.
 //! Public keys are subject to compromise and rotation, so identifiers derived
 //! from key material become invalid when keys change. A `Vlad` replaces the
-//! public-key identifier with a random identifier (the signature bytes) plus
-//! a cryptographic commitment to a validation function (the signed
-//! multiproof container).
+//! public-key identifier with a random identifier (the digest of the
+//! signature) plus a cryptographic commitment to a validation function (the
+//! signed multiproof container).
+//!
+//! The commit rides beside the record that verifies it, not in the VLAD:
+//! a one-time Lamport signature runs to tens of kilobytes, and the VLAD is
+//! the identifier every entry, peer id, and record names. A VLAD over the
+//! 148-octet genesis lock of provenance-log is 218 octets.
 //!
 //! ## Plog Verification Flow
 //!
@@ -44,11 +54,12 @@
 //! 1. Call [`Vlad::message`] to extract the multiproof container
 //!    bytes.
 //! 2. The plog builder seeds the log's first lock from `vlad.message()`.
-//! 3. Call [`Vlad::verify`] to check the signature over the container against
-//!    the signing key. This proves the VLAD was created by someone who held
-//!    the ephemeral private key.
-//! 4. Call [`Vlad::validate`] to confirm the inner Multisig is combined and
-//!    the message is the container form.
+//! 3. Call [`Vlad::check_commit`] to bind the commit the genesis record
+//!    carries to the VLAD, and [`Vlad::verify`] to check the commit's
+//!    signature over the container against the signing key. This proves
+//!    the VLAD was created by someone who held the ephemeral private key.
+//! 4. Call [`Vlad::validate`] to confirm the message is the container form
+//!    and the digest carries 64 octets.
 //! 5. The plog `Log::verify()` run evaluates the lock containers' transcripts
 //!    to authorize the genesis entry.
 //!
@@ -56,7 +67,7 @@
 //!
 //! ```rust
 //! # #[cfg(not(feature = "pqc"))] {
-//! use multi_vlad::Builder;
+//! use multi_vlad::{Builder, Minted};
 //! use multi_key::EncodedMultikey;
 //!
 //! let mk = EncodedMultikey::try_from(
@@ -66,18 +77,20 @@
 //! // then the container body
 //! let msg = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 //!
-//! let vlad = Builder::default()
+//! let Minted { vlad, commit } = Builder::default()
 //!     .with_signing_key(&mk)
 //!     .with_message(&msg)
 //!     .try_build()
 //!     .unwrap();
 //!
-//! // validate structure: combined sig + container form
+//! // validate structure: container form + digest length
 //! vlad.validate().unwrap();
 //! // extract the multiproof container
 //! assert_eq!(vlad.message(), &msg[..]);
-//! // verify the signature over the container against the signing key
-//! vlad.verify(&mk).unwrap();
+//! // bind the commit, and verify its signature over the container
+//! // against the signing key
+//! vlad.check_commit(&commit).unwrap();
+//! vlad.verify(&commit, &mk).unwrap();
 //! # }
 //! ```
 //!
@@ -115,7 +128,8 @@ pub use error::{Error, VladError};
 /// Vlad content identifier types
 pub mod vlad;
 pub use vlad::{
-    Builder, CONTAINER_SIGIL, CONTAINER_VERSION, EncodedVlad, Vlad, container,
+    Builder, COMMIT_DIGEST_CODECS, COMMIT_DIGEST_LEN, CONTAINER_SIGIL, CONTAINER_VERSION,
+    DEFAULT_COMMIT_CODEC, EncodedVlad, MAX_MESSAGE_LEN, Minted, Vlad, commit_digest, container,
     try_build_genesis_ceremony,
 };
 

@@ -2,12 +2,12 @@
 //! Build a `Vlad` using an Ed25519 ephemeral key pair.
 //!
 //! This example generates a random Ed25519 multikey, frames a minimal
-//! multiproof container, builds a Vlad, and verifies it.
+//! multiproof container, builds a Vlad and its commit, and verifies them.
 
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey};
 use multi_util::CodecInfo;
-use multi_vlad::{Builder, Vlad};
+use multi_vlad::{Builder, Minted, Vlad};
 
 fn main() {
     // 1. Generate a random Ed25519 signing key (the ephemeral key pair).
@@ -24,21 +24,25 @@ fn main() {
     let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
     // 3. Build the Vlad: sign the container with the ephemeral key
-    //    (combined=true).
-    let vlad: Vlad = Builder::default()
+    //    (combined=true). The build returns the Vlad — the container and
+    //    the digest of the commit — and the commit itself, which the
+    //    caller carries beside the record that verifies it.
+    let Minted { vlad, commit } = Builder::default()
         .with_signing_key(&mk)
         .with_message(&container)
         .try_build()
         .unwrap();
 
-    // 4. Validate the Vlad structure: combined signature + container form.
+    // 4. Validate the Vlad structure: container form + digest length.
     vlad.validate().unwrap();
 
     // 5. Extract the multiproof container.
     assert_eq!(vlad.message(), &container[..]);
 
-    // 6. Verify the signature over the container against the signing key.
-    vlad.verify(&mk).unwrap();
+    // 6. Bind the commit to the Vlad and verify the signature over the
+    //    container against the signing key.
+    vlad.check_commit(&commit).unwrap();
+    vlad.verify(&commit, &mk).unwrap();
 
     // 7. Round-trip through the multiformats bytes.
     #[cfg(feature = "multiformats")]
@@ -46,8 +50,9 @@ fn main() {
         let bytes: Vec<u8> = vlad.clone().into();
         let decoded = Vlad::try_from(&bytes[..]).unwrap();
         assert_eq!(vlad, decoded);
-        decoded.verify(&mk).unwrap();
-        println!("  total bytes: {}", bytes.len());
+        decoded.verify(&commit, &mk).unwrap();
+        println!("  vlad bytes:   {}", bytes.len());
+        println!("  commit bytes: {}", Vec::<u8>::from(&commit).len());
     }
 
     println!("Ed25519 Vlad built and verified successfully");

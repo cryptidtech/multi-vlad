@@ -22,7 +22,8 @@ fn bench_vlad_encoding(c: &mut Criterion) {
         .with_signing_key(&signing_key)
         .with_message(&multi_vlad::container(&[0x0a, 0x0b, 0x0c]))
         .try_build()
-        .unwrap();
+        .unwrap()
+        .vlad;
 
     #[cfg(feature = "multiformats")]
     c.bench_function("vlad_to_bytes", |b| {

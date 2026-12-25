@@ -1049,14 +1049,21 @@ version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fa050d40d1b88df56d5484f26a9ef635f8073b28d397b015d77ad8c56bc47"
 dependencies = [
+ "blake2",
+ "blake3",
+ "digest",
  "hex",
  "multi-base",
  "multi-codec",
  "multi-trait",
  "multi-util",
  "serde",
+ "sha2",
+ "sha3",
+ "shake",
  "subtle",
  "thiserror",
+ "typenum",
  "unsigned-varint",
 ]
 
@@ -1171,10 +1178,11 @@ dependencies = [
 
 [[package]]
 name = "multi-vlad"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "multi-base",
  "multi-codec",
+ "multi-hash",
  "multi-key",
  "multi-sig",
  "multi-trait",
@@ -1188,8 +1196,8 @@ name = "multi-vlad-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
- "multi-sig",
  "multi-trait",
+ "multi-util",
  "multi-vlad",
 ]
 

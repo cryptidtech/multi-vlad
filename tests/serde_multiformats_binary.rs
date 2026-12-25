@@ -3,18 +3,19 @@
 //! The serde pass of the multiformats wire form: the binary formats
 //!
 //! Binary formats carry the multiformats bytes of a VLAD: the Vlad sigil
-//! varuint, then the multiformats bytes of the combined multisig. One
-//! serialized value is one VLAD, so bytes behind the multisig reject
-//! through the strict decode of the binary serde form. This target needs
-//! the `serde` and `multiformats` features.
+//! varuint, the length-prefixed container message, and the multihash of
+//! the commit. One serialized value is one VLAD, so bytes behind the
+//! digest reject through the strict decode of the binary serde form. This
+//! target needs the `serde` and `multiformats` features.
 //!
 //! The target pins the wire bytes the classical test key signs, so under
 //! the `pqc` profile the target compiles empty: the `pqc` checks run in
 //! `tests/checks.rs`, whose BLAKE3-512 cases cover the wire form there.
 
 use multi_key::{EncodedMultikey, Multikey};
+use multi_sig::Multisig;
 use multi_trait::Null;
-use multi_vlad::Vlad;
+use multi_vlad::{Minted, Vlad};
 use serde::{Deserialize, Serialize};
 use serde_test::{Configure, Token, assert_tokens};
 
@@ -24,31 +25,35 @@ fn test_signing_key() -> Multikey {
     EncodedMultikey::try_from(s).unwrap().to_inner()
 }
 
-/// the VLAD the fixed test key signs over the container of `[0x0a, 0x0b,
-/// 0x0c]`: the same container body the wire vector of the library pins, so
-/// the binary pins of both targets name one VLAD
-fn sample_vlad() -> (Vlad, Multikey) {
+/// the VLAD and the commit the fixed test key signs over the container of
+/// `[0x0a, 0x0b, 0x0c]`: the same container body the wire vector of the
+/// library pins, so the binary pins of both targets name one VLAD
+fn sample_vlad() -> (Vlad, Multisig, Multikey) {
     let mk = test_signing_key();
-    let vlad = multi_vlad::Builder::default()
+    let Minted { vlad, commit } = multi_vlad::Builder::default()
         .with_signing_key(&mk)
         .with_message(&multi_vlad::container(&[0x0a, 0x0b, 0x0c]))
         .try_build()
         .unwrap();
-    (vlad, mk)
+    (vlad, commit, mk)
 }
 
 /// the multiformats bytes of [`sample_vlad()`]: the Vlad sigil varuint
-/// `87 24`, then the combined multisig — the multisig sigil varuint
-/// `b9 24`, the attribute frame, the container message
-/// `81 80 c1 06 42 0a 0b 0c`, and the 64-byte signature — behind it
-static SAMPLE_WIREFORM: [u8; 84] = [
-    0x87, 0x24, 0xb9, 0x24, 0x83, 0xa6, 0xc0, 0x06, 0x08, 0x81, 0x80, 0xc1, 0x06, 0x42, 0x0a, 0x0b,
-    0x0c, 0x01, 0x00, 0x40, 0x64, 0x95, 0x01, 0x05, 0xb0, 0xe8, 0x24, 0x9b, 0x93, 0x1e, 0x4f, 0xc4,
-    0x79, 0x0e, 0x20, 0x02, 0xd0, 0x10, 0x9d, 0xcf, 0x9b, 0x43, 0xbb, 0xce, 0xae, 0x9e, 0xe8, 0x84,
-    0x9a, 0xcf, 0xe1, 0xe3, 0x59, 0x75, 0xc8, 0xd7, 0x09, 0x51, 0x5b, 0x11, 0x34, 0xbf, 0xa7, 0xc0,
-    0xa5, 0x83, 0x69, 0x5c, 0xa3, 0xa0, 0xc2, 0x92, 0x46, 0x1e, 0xd3, 0xa5, 0xec, 0x15, 0x56, 0x4c,
-    0x94, 0xbb, 0xb4, 0x07,
+/// `87 24`, the length-prefixed container message
+/// `08 81 80 c1 06 42 0a 0b 0c`, and the multihash of the commit — the
+/// BLAKE3 codec varuint `1e`, the 64-octet length `40`, and the digest —
+/// behind it
+static SAMPLE_WIREFORM: [u8; 77] = [
+    0x87, 0x24, 0x08, 0x81, 0x80, 0xc1, 0x06, 0x42, 0x0a, 0x0b, 0x0c, 0x1e, 0x40, 0xb0, 0x02, 0x57,
+    0x14, 0x2c, 0x90, 0x28, 0x51, 0xad, 0x44, 0xfa, 0x8b, 0xe9, 0x4e, 0x8c, 0x40, 0x74, 0x30, 0x2d,
+    0x8c, 0x97, 0x8f, 0x9e, 0x25, 0x58, 0x95, 0xc1, 0xb1, 0x29, 0x45, 0xdb, 0xef, 0x6d, 0x1a, 0x42,
+    0xfc, 0x08, 0x8e, 0x57, 0x0e, 0xc1, 0x98, 0x42, 0x9f, 0x23, 0xe9, 0xe1, 0x1b, 0xa5, 0xe0, 0x2b,
+    0x41, 0x68, 0xae, 0x42, 0xf7, 0x98, 0x51, 0x8f, 0xbf, 0xbb, 0x6a, 0xe9, 0xc1,
 ];
+
+/// the multiformats bytes of the null VLAD: the Vlad sigil varuint, the
+/// empty message, and the null multihash
+static NULL_WIREFORM: [u8; 5] = [0x87, 0x24, 0x00, 0x00, 0x00];
 
 /// wrap `bytes` in a postcard byte string, the shape the binary serde form
 /// reads
@@ -70,11 +75,11 @@ struct Wrapper {
 
 #[test]
 fn test_compact_carries_the_multiformats_bytes() {
-    let (vlad, _) = sample_vlad();
+    let (vlad, _, _) = sample_vlad();
     let bytes: Vec<u8> = vlad.clone().into();
     assert_eq!(
         bytes, SAMPLE_WIREFORM,
-        "the sigil varuint, the multisig frame, the container message, and the signature"
+        "the sigil varuint, the container message, and the commit digest"
     );
     assert_tokens(&vlad.compact(), &[Token::BorrowedBytes(&SAMPLE_WIREFORM)]);
 }
@@ -83,25 +88,22 @@ fn test_compact_carries_the_multiformats_bytes() {
 fn test_null_compact_tokens() {
     use serde_test::assert_ser_tokens;
 
-    // the Vlad sigil varuint, then the null multisig behind it
-    assert_eq!(
-        Vec::<u8>::from(Vlad::null()),
-        [0x87, 0x24, 0xb9, 0x24, 0, 0, 0]
-    );
+    assert_eq!(Vec::<u8>::from(Vlad::null()), NULL_WIREFORM);
     let null = Vlad::null();
     // the sentinel encodes; the strict decode rejects it, and
     // `Vlad::try_decode_allow_null` is the path that keeps it
-    assert_ser_tokens(
-        &null.compact(),
-        &[Token::BorrowedBytes(&[0x87, 0x24, 0xb9, 0x24, 0, 0, 0])],
-    );
+    assert_ser_tokens(&null.compact(), &[Token::BorrowedBytes(&NULL_WIREFORM)]);
+    assert!(decode_serde(&NULL_WIREFORM).is_err());
+    let (decoded, rest) = Vlad::try_decode_allow_null(&NULL_WIREFORM).unwrap();
+    assert!(decoded.is_null());
+    assert_eq!(rest.len(), 0);
 }
 
 // the binary formats carry the multiformats bytes
 
 #[test]
 fn test_postcard_round_trip() {
-    let (vlad, mk) = sample_vlad();
+    let (vlad, commit, mk) = sample_vlad();
 
     let bytes = postcard::to_stdvec(&vlad).unwrap();
     let decoded: Vlad = postcard::from_bytes(&bytes).unwrap();
@@ -110,7 +112,7 @@ fn test_postcard_round_trip() {
         decoded.message(),
         &multi_vlad::container(&[0x0a, 0x0b, 0x0c])
     );
-    decoded.verify(&mk).unwrap();
+    decoded.verify(&commit, &mk).unwrap();
 
     let w1 = Wrapper { v: vlad };
     let bytes = postcard::to_stdvec(&w1).unwrap();
@@ -121,7 +123,7 @@ fn test_postcard_round_trip() {
 // the strict rules: one serialized value is one VLAD
 
 #[test]
-fn test_serde_rejects_a_vlad_behind_the_multisig() {
+fn test_serde_rejects_a_vlad_behind_the_digest() {
     // The multiformats bytes of the sample VLAD, then a trailing byte
     let mut bytes = SAMPLE_WIREFORM.to_vec();
     bytes.push(0xFF);
@@ -138,10 +140,9 @@ fn test_serde_rejects_two_vlads_in_one_value() {
 }
 
 #[test]
-fn test_serde_rejects_a_multisig_longer_than_the_input() {
-    // The multiformats bytes of the sample VLAD with the last signature
-    // byte dropped: the signature attribute claims 64 bytes, but only 63
-    // follow
+fn test_serde_rejects_a_digest_longer_than_the_input() {
+    // The multiformats bytes of the sample VLAD with the last digest
+    // byte dropped: the multihash claims 64 bytes, but only 63 follow
     let bytes = &SAMPLE_WIREFORM[..SAMPLE_WIREFORM.len() - 1];
     assert!(decode_serde(bytes).is_err());
 }
@@ -149,14 +150,24 @@ fn test_serde_rejects_a_multisig_longer_than_the_input() {
 #[test]
 fn test_serde_rejects_a_foreign_sigil() {
     // The multisig sigil varuint is not the Vlad sigil, so the sigil check
-    // rejects before any multisig decode
+    // rejects before any field decode
     let mut bytes = vec![0xb9, 0x24];
-    bytes.extend_from_slice(&SAMPLE_WIREFORM[2..20]);
+    bytes.extend_from_slice(&SAMPLE_WIREFORM[2..]);
     assert!(decode_serde(&bytes).is_err());
 }
 
 #[test]
 fn test_serde_rejects_a_truncated_input() {
-    // Fewer bytes than the sigil varuint and the multisig frame need
+    // Fewer bytes than the sigil varuint and the message frame need
     assert!(decode_serde(&SAMPLE_WIREFORM[..3]).is_err());
+}
+
+#[test]
+fn test_serde_rejects_a_short_digest() {
+    // The sample message with a 32-octet sha2-256 multihash behind it:
+    // the digest-length rule rejects at the decode
+    let mut bytes = SAMPLE_WIREFORM[..11].to_vec();
+    bytes.extend_from_slice(&[0x12, 0x20]);
+    bytes.extend_from_slice(&[0x55; 32]);
+    assert!(decode_serde(&bytes).is_err());
 }

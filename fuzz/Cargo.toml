@@ -11,8 +11,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 
-[dependencies.multi-sig]
-version = "5"
+[dependencies.multi-util]
+version = "4"
 default-features = false
 
 [dependencies.multi-trait]
