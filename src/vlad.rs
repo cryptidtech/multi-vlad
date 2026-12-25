@@ -832,7 +832,7 @@ mod tests {
     use multi_key::EncodedMultikey;
     use multi_trait::EncodeInto as _;
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
-    use multi_util::{BaseIter, base_name};
+    use multi_util::BaseIter;
     #[cfg(not(feature = "pqc"))]
     use zeroize::Zeroize as _;
 
