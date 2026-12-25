@@ -442,10 +442,14 @@ impl Builder {
 
     /// build a base encoded vlad
     pub fn try_build_encoded(&self) -> Result<EncodedVlad, Error> {
-        Ok(EncodedVlad::new(
+        let encoded = EncodedVlad::new(
             self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
             self.try_build()?,
-        ))
+        )
+        .map_err(multi_util::Error::from)
+        .map_err(multi_key::Error::from)
+        .map_err(Error::from)?;
+        Ok(encoded)
     }
 
     /// build the vlad
@@ -560,13 +564,14 @@ impl Builder {
     /// See [`try_build_advance`](Self::try_build_advance).
     pub fn try_build_advance_encoded(&self) -> Result<(EncodedVlad, Multikey), Error> {
         let (vlad, advanced) = self.try_build_advance()?;
-        Ok((
-            EncodedVlad::new(
-                self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
-                vlad,
-            ),
-            advanced,
-        ))
+        let encoded = EncodedVlad::new(
+            self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
+            vlad,
+        )
+        .map_err(multi_util::Error::from)
+        .map_err(multi_key::Error::from)
+        .map_err(Error::from)?;
+        Ok((encoded, advanced))
     }
 }
 

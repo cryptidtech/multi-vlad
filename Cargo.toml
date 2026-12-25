@@ -54,9 +54,9 @@ legacy_chacha20_fallback = []
 wasm = []
 
 [dependencies]
-multi-base = { version = "1.1", default-features = false }
-multi-codec = { version = "4.2", default-features = false }
-multi-key = { version = "5.0", default-features = false, features = [
+multi-base = { version = "2.0", default-features = false }
+multi-codec = { version = "5", default-features = false }
+multi-key = { version = "6", default-features = false, features = [
   "bcrypt",
   "bls12-381",
   "chacha20",
@@ -76,14 +76,14 @@ multi-key = { version = "5.0", default-features = false, features = [
   "threshold",
   "xmss",
 ] }
-multi-sig = { version = "4.1", default-features = false, features = [
+multi-sig = { version = "5", default-features = false, features = [
   "bls12-381",
   "chacha20",
   "lamport",
   "xmss",
 ] }
-multi-trait = { version = "1.1", default-features = false }
-multi-util = { version = "3.0", default-features = false }
+multi-trait = { version = "2.0", default-features = false }
+multi-util = { version = "4", default-features = false }
 thiserror = { version = "2.0", default-features = false }
 serde = { version = "1.0", default-features = false, features = [
   "alloc",
