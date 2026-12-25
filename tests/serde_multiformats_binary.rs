@@ -81,13 +81,17 @@ fn test_compact_carries_the_multiformats_bytes() {
 
 #[test]
 fn test_null_compact_tokens() {
+    use serde_test::assert_ser_tokens;
+
     // the Vlad sigil varuint, then the null multisig behind it
     assert_eq!(
         Vec::<u8>::from(Vlad::null()),
         [0x87, 0x24, 0xb9, 0x24, 0, 0, 0]
     );
     let null = Vlad::null();
-    assert_tokens(
+    // the sentinel encodes; the strict decode rejects it, and
+    // `Vlad::try_decode_allow_null` is the path that keeps it
+    assert_ser_tokens(
         &null.compact(),
         &[Token::BorrowedBytes(&[0x87, 0x24, 0xb9, 0x24, 0, 0, 0])],
     );

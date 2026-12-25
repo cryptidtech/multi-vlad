@@ -1,0 +1,29 @@
+# cargo-deny configuration for the advisory, ban, and source gates that
+# .github/workflows/audit.yml runs (`cargo deny check advisories bans
+# sources`).
+#
+# Supply-chain note (plan 0005 XC-09): the lock is committed and the
+# release carries one record per family crate, so the advisories the
+# gate reports are the advisories of the versions the release builds
+# against. No advisory and no yank is allowed; keep this list empty and
+# pin fixes before release.
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[bans]
+# Duplicated transitive versions are tolerated for now (dev-dependency
+# chains such as criterion and proptest pull overlapping releases) so a
+# warning documents them instead of failing builds.
+multiple-versions = "warn"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+unknown-registry = "deny"
+unknown-git = "deny"

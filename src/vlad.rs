@@ -4,7 +4,7 @@ use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder, signature_codec};
-use multi_sig::Multisig;
+use multi_sig::{AttrId, Multisig};
 use multi_trait::{Null, TryDecodeFrom};
 use multi_util::{BaseEncoded, CodecInfo, DetectedEncoder, EncodingInfo, Varuint};
 
@@ -26,6 +26,16 @@ pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 /// tag the header carries behind the container sigil, and a message whose
 /// version field carries another value rejects at the container-form check.
 pub const CONTAINER_VERSION: u64 = 66;
+
+/// the container message length a VLAD carries, in bytes
+///
+/// The form check rejects a message over the cap before any byte of it
+/// decodes, so the length of an untrusted wire never feeds a decoder the
+/// container body would grow. The 16 MiB bound is the bound the multiproof
+/// decode of the family enforces on the evidence the container carries
+/// (`multi_key::MAX_DECODED_SIZE`), so a message no signature view can
+/// ever verify cannot ride a VLAD either.
+pub const MAX_MESSAGE_LEN: usize = 16 * 1024 * 1024;
 
 /// the canonical wire bytes of a multiproof container
 ///
@@ -54,17 +64,25 @@ pub fn container(body: &[u8]) -> Vec<u8> {
 /// the container-form check the parse and builder paths share: a first-lock
 /// message is a multiproof container
 ///
-/// The check reads the header prefix and rejects everything else
-/// fail-closed. The first varuint decodes to the multiproof-evidence sigil,
-/// and the second varuint reads the container version tag `66`. Nothing
-/// deeper: the body — the purpose, the family, the public values, and the
-/// transcript — is the container producer's and the executor's business.
+/// The check rejects fail-closed. The length cap runs before any byte
+/// decodes: a message over [`MAX_MESSAGE_LEN`] rejects, so an untrusted
+/// wire never grows a decoder past the bound the multiproof evidence
+/// supports. The first varuint decodes to the multiproof-evidence sigil,
+/// and the second varuint reads the container version tag `66`; the body
+/// behind the two-field header carries the purpose, the family, the
+/// public values, and the transcript, so a header-only message names no
+/// container and rejects.
 ///
-/// A message that decodes too little of the two prefix varuints, or that
-/// carries
-/// any other value in a checked field, reports
-/// [`VladError::ContainerForm`].
+/// A message that overruns the cap, that decodes too little of the two
+/// prefix varuints, that carries
+/// any other value in a checked field, or that carries no
+/// body reports [`VladError::ContainerForm`].
 fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
+    // the length cap runs first: the check never decodes a message the
+    // bound rejects
+    if msg.len() > MAX_MESSAGE_LEN {
+        return Err(VladError::ContainerForm);
+    }
     // the leading varuint names the container sigil
     let (Varuint(sigil_code), ptr) =
         Varuint::<u64>::try_decode_from(msg).map_err(|_| VladError::ContainerForm)?;
@@ -73,12 +91,118 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
         return Err(VladError::ContainerForm);
     }
     // the second varuint is the container version tag
-    let (version, _) =
+    let (version, body) =
         Varuint::<u64>::try_decode_from(ptr).map_err(|_| VladError::ContainerForm)?;
     if version.to_inner() != CONTAINER_VERSION {
         return Err(VladError::ContainerForm);
     }
+    // the body behind the header carries the container content: the
+    // header alone names no container
+    if body.is_empty() {
+        return Err(VladError::ContainerForm);
+    }
     Ok(())
+}
+
+/// the attribute-set check the parse and builder paths share: a combined
+/// vlad signature carries exactly the two attributes the mint stamps
+///
+/// The `SigData` attribute rides the signature wire itself and the `Depth`
+/// attribute carries the one raw byte the merkle-Lamport mint stamps. The
+/// set is the same in every build: the mint writes the same two attributes
+/// in each. Any other attribute — the payload wrappers, the threshold
+/// attributes, or another scheme's fields — is a value the multiproof
+/// executor must never reach, so the check rejects it with
+/// [`VladError::ExtraAttribute`] before anything else reads the signature.
+///
+/// A signature that carries none of the two is not this check's concern:
+/// the `Depth` attribute is only stamped to the merkle-Lamport mints and
+/// the signature check rejects a signature whose data the `SigData`
+/// attribute does not carry.
+fn check_attribute_set(ms: &Multisig) -> Result<(), VladError> {
+    for id in ms.attributes.keys() {
+        if !matches!(id, AttrId::SigData | AttrId::Depth) {
+            return Err(VladError::ExtraAttribute(attribute_name(*id)));
+        }
+    }
+    Ok(())
+}
+
+/// the attribute's name, for the error message of a rejected id
+///
+/// The explicit match pins the boundary to every attribute the combined
+/// signature can carry: when the attribute crate grows a new id, the set
+/// check refuses to build before it decides whether the vlad signature
+/// accepts it.
+const fn attribute_name(id: AttrId) -> &'static str {
+    match id {
+        AttrId::SigData => "sig-data",
+        AttrId::Depth => "depth",
+        AttrId::PayloadEncoding => "payload-encoding",
+        AttrId::Scheme => "scheme",
+        AttrId::Threshold => "threshold",
+        AttrId::Limit => "limit",
+        AttrId::ShareIdentifier => "share-identifier",
+        AttrId::ThresholdData => "threshold-data",
+        AttrId::ThresholdDisclosure => "threshold-disclosure",
+        AttrId::EncryptedThresholdMeta => "encrypted-threshold-meta",
+        AttrId::ThresholdMetaCipher => "threshold-meta-cipher",
+        AttrId::SigIndex => "sig-index",
+    }
+}
+
+/// the leaf-0 rule the validation runs on a merkle-Lamport signature
+///
+/// The vlad signature of a merkle-Lamport key is the one-leaf Lamport²
+/// identity commit: the ephemeral identity key carries exactly two leaves
+/// and the genesis ceremony spends leaf 0 on the combined commit. Only
+/// leaf 0 signs a vlad, so a vlad whose signature rode another leaf is a
+/// re-wrapped deep-tree signature — the detached authorization signature
+/// of a later run, rebundled as an identity commit — and rejects with
+/// [`VladError::LeafIndex`].
+///
+/// The consumed leaf rides byte 1 of the `SigData` attribute: the
+/// merkle-Lamport signature wire of the attribute opens with the tree
+/// depth and the leaf index the Merkle path authenticates, so the byte
+/// the rule reads sits inside the signed structure and a re-wrapped
+/// signature cannot rewrite it. The rule applies to the combined
+/// merkle-Lamport signature codecs in every build; a signature whose
+/// data attribute is short, missing, or of the share codecs is a
+/// malformed signature the signature check rejects, not a leaf the rule
+/// reads.
+fn check_leaf_zero(ms: &Multisig) -> Result<(), VladError> {
+    if !is_merkle_sig_codec(ms.codec()) {
+        return Ok(());
+    }
+    let Some(data) = ms.attributes.get(&AttrId::SigData) else {
+        return Ok(());
+    };
+    let Some(&index) = data.get(1) else {
+        return Ok(());
+    };
+    if index != 0 {
+        return Err(VladError::LeafIndex(index));
+    }
+    Ok(())
+}
+
+/// the combined signature codecs of the merkle-Lamport rows
+const fn is_merkle_sig_codec(codec: Codec) -> bool {
+    matches!(
+        codec,
+        Codec::LamportMerkleSha3256Sig
+            | Codec::LamportMerkleSha3384Sig
+            | Codec::LamportMerkleSha3512Sig
+            | Codec::LamportMerkleSha2256Sig
+            | Codec::LamportMerkleSha2384Sig
+            | Codec::LamportMerkleSha2512Sig
+            | Codec::LamportMerkleBlake2B512Sig
+            | Codec::LamportMerkleBlake2S256Sig
+            | Codec::LamportMerkleBlake3256Sig
+            | Codec::LamportMerkleBlake3512Sig
+            | Codec::LamportMerkleShake128Sig
+            | Codec::LamportMerkleShake256Sig
+    )
 }
 
 /// the merkle-Lamport private-key codecs the `pqc` profile accepts
@@ -229,7 +353,10 @@ impl Vlad {
     /// Validate that the inner Multisig is a combined signature with a valid
     /// multiproof container form message.
     ///
-    /// Null Vlads are exempt from validation (sentinel value).
+    ///
+    /// The null sentinel is not a vlad: the validation rejects it with
+    /// [`VladError::Null`]. [`Vlad::try_decode_allow_null`] is the
+    /// explicit path that keeps the sentinel for the places that mint it.
     ///
     /// Under the `pqc` feature the validation adds the allowlist: the
     /// signature the inner Multisig carries must be a merkle-Lamport
@@ -244,8 +371,10 @@ impl Vlad {
     ///
     /// # Errors
     ///
-    /// Returns [`VladError::NotCombined`] if the inner Multisig has an empty
-    /// message (detached signature). Returns [`VladError::ContainerForm`] if
+    /// Returns [`VladError::Null`] for the null sentinel,
+    /// [`VladError::ExtraAttribute`] for an attribute outside the combined
+    /// set, [`VladError::NotCombined`] if the inner Multisig has an empty
+    /// message (detached signature), and [`VladError::ContainerForm`] if
     /// the message is not the multiproof container form: the form check
     /// rejects every message whose leading varuint is not the
     /// multiproof-evidence sigil and whose second varuint is not the
@@ -254,10 +383,14 @@ impl Vlad {
     /// or of a depth other than `1`.
     pub fn validate(&self) -> Result<(), Error> {
         self.check_structure()?;
-        // under the `pqc` feature the signature codec and its depth gate:
-        // the null sentinel stays exempt, the decode rejects nothing here
+        // the leaf-0 rule of the merkle-Lamport signature runs in every
+        // build: only leaf 0 signs a vlad, so the re-wrapped deep-tree
+        // signature rejects before the allowlist gates anything
+        check_leaf_zero(&self.0)?;
+        // under the `pqc` feature the signature codec and its depth gate;
+        // the null sentinel the structure check already rejected
         #[cfg(feature = "pqc")]
-        if !self.0.is_null() {
+        {
             let sig_codec = self.0.codec();
             if !PQC_SIG_CODECS.contains(&sig_codec) || self.0.depth() != Some(1) {
                 return Err(VladError::KeyNotAllowed(sig_codec).into());
@@ -267,7 +400,8 @@ impl Vlad {
     }
 
     /// the structural rules the decode and the validation share: the null
-    /// sentinel, the combined signature, and the container form
+    /// sentinel, the attribute set of the combined signature, the
+    /// combined signature, and the container form
     ///
     /// The decode runs these rules alone, so the wire form of a `pqc`
     /// build stays permissive: a VLAD whose signature rides a codec the
@@ -276,10 +410,15 @@ impl Vlad {
     /// builder's container-form check runs before any sign call the same
     /// way.
     pub(crate) fn check_structure(&self) -> Result<(), VladError> {
-        // null Multisig is a valid sentinel value
+        // the null sentinel is not a vlad: the strict decode and the
+        // validation reject it, and the allow-null decode is the explicit
+        // path that keeps it
         if self.0.is_null() {
-            return Ok(());
+            return Err(VladError::Null);
         }
+        // the combined signature carries exactly the SigData and Depth
+        // attributes the mint stamps
+        check_attribute_set(&self.0)?;
         if self.0.message.is_empty() {
             return Err(VladError::NotCombined);
         }
@@ -442,10 +581,14 @@ impl Builder {
 
     /// build a base encoded vlad
     pub fn try_build_encoded(&self) -> Result<EncodedVlad, Error> {
-        Ok(EncodedVlad::new(
+        let encoded = EncodedVlad::new(
             self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
             self.try_build()?,
-        ))
+        )
+        .map_err(multi_util::Error::from)
+        .map_err(multi_key::Error::from)
+        .map_err(Error::from)?;
+        Ok(encoded)
     }
 
     /// build the vlad
@@ -560,13 +703,14 @@ impl Builder {
     /// See [`try_build_advance`](Self::try_build_advance).
     pub fn try_build_advance_encoded(&self) -> Result<(EncodedVlad, Multikey), Error> {
         let (vlad, advanced) = self.try_build_advance()?;
-        Ok((
-            EncodedVlad::new(
-                self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
-                vlad,
-            ),
-            advanced,
-        ))
+        let encoded = EncodedVlad::new(
+            self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
+            vlad,
+        )
+        .map_err(multi_util::Error::from)
+        .map_err(multi_key::Error::from)
+        .map_err(Error::from)?;
+        Ok((encoded, advanced))
     }
 }
 
@@ -688,7 +832,7 @@ mod tests {
     use multi_key::EncodedMultikey;
     use multi_trait::EncodeInto as _;
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
-    use multi_util::{BaseIter, base_name};
+    use multi_util::BaseIter;
     #[cfg(not(feature = "pqc"))]
     use zeroize::Zeroize as _;
 
@@ -857,7 +1001,6 @@ mod tests {
                 .unwrap();
 
             let s = vlad.to_string();
-            println!("{}: ({}) {}", base_name(encoding), s.len(), s);
             assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
         }
     }
@@ -1071,20 +1214,36 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[test]
+    fn test_the_container_form_rejects_a_message_over_the_cap() {
+        // the length cap runs before any byte decodes: a message of one
+        // byte over [`MAX_MESSAGE_LEN`] rejects with the container form
+        // error, and the bytes behind the length never reach a decoder
+        let msg = vec![0u8; MAX_MESSAGE_LEN + 1];
+        let result = Builder::default()
+            .with_signing_key(&test_signing_key())
+            .with_message(&msg)
+            .try_build();
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
     #[cfg(not(feature = "pqc"))]
     #[test]
-    fn test_builder_accepts_a_header_only_message() {
+    fn test_builder_rejects_a_header_only_message() {
         let mk = test_signing_key();
 
-        // header-only builds: no body follows the two-field header
-        let mut msg = test_container_header();
+        // header-only builds: no body follows the two-field header, so
+        // the container form rejects before the build signs
+        let msg = test_container_header();
         let result = Builder::default()
             .with_signing_key(&mk)
             .with_message(&msg)
             .try_build();
-        assert!(result.is_ok());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
-        // a stub body rides behind the header unchecked
+        // a stub body rides behind the header: the body content stays
+        // the container producer's
+        let mut msg = test_container_header();
         msg.extend_from_slice(&[0x00, 0x00, 0x00]);
         let result = Builder::default()
             .with_signing_key(&mk)

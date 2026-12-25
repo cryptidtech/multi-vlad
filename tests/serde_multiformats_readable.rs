@@ -53,13 +53,15 @@ fn test_vlad_serde_json() {
 fn test_null_vlad_serde_readable() {
     let v = Vlad::null();
 
-    // roundtrip through JSON (human-readable)
+    // the sentinel encodes; the human-readable decode rejects it the way
+    // the strict decodes do, and `Vlad::try_decode_allow_null` is the
+    // path that keeps it
     let s = serde_json::to_string(&v).unwrap();
-    let deserialized: Vlad = serde_json::from_str(&s).unwrap();
-    assert_eq!(v, deserialized);
+    let err = serde_json::from_str::<Vlad>(&s).unwrap_err();
+    assert!(format!("{err}").contains("a null vlad"), "{err}");
 
     // the null struct carries the multisig field
-    let json: serde_json::Value = serde_json::from_str(&s).unwrap();
+    let json: serde_json::Value = serde_json::from_str::<serde_json::Value>(&s).unwrap();
     assert!(
         json.get("multisig").is_some(),
         "the null struct carries the multisig field"

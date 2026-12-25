@@ -40,13 +40,18 @@ fn build_vlad(mk: &Multikey, body: &[u8]) -> Vlad {
 }
 
 #[test]
-fn test_a_null_vlad_decodes_and_verify_rejects_it() {
+fn test_a_null_vlad_rejects_strict_decode_and_verify() {
     // the sentinel rides the wire in both forms: one serialized value,
     // nothing behind it
     let bytes: Vec<u8> = Vlad::null().into();
-    let decoded = Vlad::try_from(&bytes[..]).unwrap();
-    assert!(decoded.is_null());
-    let (vlad, rest) = Vlad::try_decode_from(&bytes[..]).unwrap();
+
+    // the strict decode rejects the sentinel: a null value is not a vlad
+    // somebody signed
+    let err = Vlad::try_from(&bytes[..]).unwrap_err();
+    assert!(matches!(err, Error::Vlad(VladError::Null)), "{err}");
+
+    // the allow-null decode is the explicit path that keeps the sentinel
+    let (vlad, rest) = Vlad::try_decode_allow_null(&bytes[..]).unwrap();
     assert!(vlad.is_null());
     assert_eq!(rest.len(), 0);
 
