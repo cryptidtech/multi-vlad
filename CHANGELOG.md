@@ -5,6 +5,95 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-25
+
+The security-audit release. The strict decode and the validation close
+the five audit findings of the VLAD layer: the leaf-0 rule of the
+merkle-Lamport signature, the attribute set of the combined signature,
+the null sentinel, the container body, and the unsafe lint. The known
+-answer tests of the provenance-log 9.0.0 KATs pin the wire the fixes
+keep, and the release resolves the 0.11.0 family majors the audit
+carried.
+
+### Security
+
+- **The re-wrapped leaf-1 signature of the genesis ceremony rejects
+  (VL-01).** The ephemeral identity key carries exactly two leaves, the
+  genesis ceremony spends leaf 0 on the combined vlad commit, and only
+  leaf 0 signs a vlad. The validation reads the consumed leaf of the
+  `SigData` attribute — byte 1 of the merkle-Lamport signature wire,
+  inside the signed structure — and a vlad whose signature rode another
+  leaf rejects with `VladError::LeafIndex` before the allowlist gates
+  anything. The `verify` inherits the rule through the validation. The
+  known-answer tests pin the genesis wire the rule keeps: the pinned
+  combined commits of the provenance-log 9.0.0 KATs decode, validate,
+  verify against the re-minted ephemeral key, and re-encode to the
+  pinned bytes.
+- **The combined vlad signature carries exactly `SigData` and `Depth`
+  (VL-02).** The payload wrappers, the threshold attributes, and the
+  fields of other schemes ride a detached authorization signature, not
+  an identity commit, and a vlad carrying one fed them to the multiproof
+  executor. The structural check the decode and the validation share now
+  rejects every attribute outside the set and names it with
+  `VladError::ExtraAttribute`. A signature that carries neither
+  attribute stays outside the check: the signature check rejects it when
+  the data it would verify cannot come.
+- **The null sentinel decodes no more (VL-03).** Every strict decode —
+  the multiformats exact-slice and stream forms, the binary serde form,
+  and the readable serde form — and the validation rejected the null
+  wire as the vlad it is not. The structural check rejects the sentinel
+  first with `VladError::Null`, and `Vlad::try_decode_allow_null` is the
+  explicit path that keeps the sentinel for the producers who mint it.
+  The allow-null decode never skips the checks of a value with content.
+- **The container message carries a body (VL-04).** The container-form
+  check read only the two header varuints and accepted everything behind
+  them, so a header-only message crossed the parse and the builder
+  paths as a container. The check now rejects a message over
+  `MAX_MESSAGE_LEN` before any byte decodes — at the 16 MiB bound the
+  multiproof evidence decode of the family enforces — and the body
+  behind the two varuints rejects when it is empty. The body content
+  stays the container producer's.
+- **The crate forbids the `unsafe` keyword (VL-05).** The rust lint
+  table of the manifest sets `unsafe_code = "forbid"`, so a code change
+  that would introduce unsafety fails to build.
+- **The release resolves the family majors (XC-09).** The committed lock
+  carries multi-base 2.0.0, multi-codec 5.0.0, multi-key 6.0.0,
+  multi-sig 5.0.0, multi-trait 2.0.0, and multi-util 4.0.0, with
+  multi-hash 6.0.0 behind the codec. The lock is committed and the
+  ignore rule is gone, so the advisory gate reads the resolved
+  dependency graph of the release.
+
+### Changed
+
+- **The encoded builds surface the encode error of `multi-util` 4.**
+  `EncodedVlad::new` turns fallible on the 2.0 family majors, so
+  `Builder::try_build_encoded` and `try_build_advance_encoded` map the
+  multi-util and multi-key error chains into the crate's error.
+- The empty-message, attribute-set, leaf-0, null, and container-form
+  checks run on the structural path every decode route shares; the
+  builder keeps its container-form check and its own checks, and its
+  leaf-1 detached builds keep succeeding for the genesis ceremony.
+- The header-only builder test of 0.10.0 pinned the old rule and flips:
+  a header-only message rejects, and an oversize message rejects before
+  its bytes decode.
+
+### Added
+
+- `Vlad::try_decode_allow_null`, the sentinel-keeping decode.
+- The `MAX_MESSAGE_LEN` container cap constant.
+- The `VladError` variants `LeafIndex(u8)` and `ExtraAttribute(&'static str)`.
+- The `kat_pins` test target with the pinned genesis wire of the
+  provenance-log KATs.
+
+### Dependencies
+
+- `multi-base` 1.1 → 2.0.
+- `multi-codec` 4.2 → 5.0.
+- `multi-key` 5.0 → 6.0.
+- `multi-sig` 4.1 → 5.0.
+- `multi-trait` 1.1 → 2.0.
+- `multi-util` 3.0 → 4.0; `multi-hash` rides 6.0 behind the codec.
+
 ## [0.10.0] - 2026-12-22
 
 The pq-hardening release. The weak checks close: the verify path rejects
