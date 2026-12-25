@@ -27,6 +27,16 @@ pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 /// version field carries another value rejects at the container-form check.
 pub const CONTAINER_VERSION: u64 = 66;
 
+/// the container message length a VLAD carries, in bytes
+///
+/// The form check rejects a message over the cap before any byte of it
+/// decodes, so the length of an untrusted wire never feeds a decoder the
+/// container body would grow. The 16 MiB bound is the bound the multiproof
+/// decode of the family enforces on the evidence the container carries
+/// (`multi_key::MAX_DECODED_SIZE`), so a message no signature view can
+/// ever verify cannot ride a VLAD either.
+pub const MAX_MESSAGE_LEN: usize = 16 * 1024 * 1024;
+
 /// the canonical wire bytes of a multiproof container
 ///
 /// The framing helper for the message a VLAD carries. It writes the header
@@ -54,17 +64,25 @@ pub fn container(body: &[u8]) -> Vec<u8> {
 /// the container-form check the parse and builder paths share: a first-lock
 /// message is a multiproof container
 ///
-/// The check reads the header prefix and rejects everything else
-/// fail-closed. The first varuint decodes to the multiproof-evidence sigil,
-/// and the second varuint reads the container version tag `66`. Nothing
-/// deeper: the body — the purpose, the family, the public values, and the
-/// transcript — is the container producer's and the executor's business.
+/// The check rejects fail-closed. The length cap runs before any byte
+/// decodes: a message over [`MAX_MESSAGE_LEN`] rejects, so an untrusted
+/// wire never grows a decoder past the bound the multiproof evidence
+/// supports. The first varuint decodes to the multiproof-evidence sigil,
+/// and the second varuint reads the container version tag `66`; the body
+/// behind the two-field header carries the purpose, the family, the
+/// public values, and the transcript, so a header-only message names no
+/// container and rejects.
 ///
-/// A message that decodes too little of the two prefix varuints, or that
-/// carries
-/// any other value in a checked field, reports
-/// [`VladError::ContainerForm`].
+/// A message that overruns the cap, that decodes too little of the two
+/// prefix varuints, that carries
+/// any other value in a checked field, or that carries no
+/// body reports [`VladError::ContainerForm`].
 fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
+    // the length cap runs first: the check never decodes a message the
+    // bound rejects
+    if msg.len() > MAX_MESSAGE_LEN {
+        return Err(VladError::ContainerForm);
+    }
     // the leading varuint names the container sigil
     let (Varuint(sigil_code), ptr) =
         Varuint::<u64>::try_decode_from(msg).map_err(|_| VladError::ContainerForm)?;
@@ -73,9 +91,14 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
         return Err(VladError::ContainerForm);
     }
     // the second varuint is the container version tag
-    let (version, _) =
+    let (version, body) =
         Varuint::<u64>::try_decode_from(ptr).map_err(|_| VladError::ContainerForm)?;
     if version.to_inner() != CONTAINER_VERSION {
+        return Err(VladError::ContainerForm);
+    }
+    // the body behind the header carries the container content: the
+    // header alone names no container
+    if body.is_empty() {
         return Err(VladError::ContainerForm);
     }
     Ok(())
@@ -330,9 +353,10 @@ impl Vlad {
     /// Validate that the inner Multisig is a combined signature with a valid
     /// multiproof container form message.
     ///
+    ///
     /// The null sentinel is not a vlad: the validation rejects it with
-    /// [`VladError::Null`]. [`try_decode_allow_null`] is the explicit path
-    /// that keeps the sentinel for the places that mint it.
+    /// [`VladError::Null`]. [`Vlad::try_decode_allow_null`] is the
+    /// explicit path that keeps the sentinel for the places that mint it.
     ///
     /// Under the `pqc` feature the validation adds the allowlist: the
     /// signature the inner Multisig carries must be a merkle-Lamport
@@ -1191,20 +1215,36 @@ mod tests {
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
+    #[test]
+    fn test_the_container_form_rejects_a_message_over_the_cap() {
+        // the length cap runs before any byte decodes: a message of one
+        // byte over [`MAX_MESSAGE_LEN`] rejects with the container form
+        // error, and the bytes behind the length never reach a decoder
+        let msg = vec![0u8; MAX_MESSAGE_LEN + 1];
+        let result = Builder::default()
+            .with_signing_key(&test_signing_key())
+            .with_message(&msg)
+            .try_build();
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
     #[cfg(not(feature = "pqc"))]
     #[test]
-    fn test_builder_accepts_a_header_only_message() {
+    fn test_builder_rejects_a_header_only_message() {
         let mk = test_signing_key();
 
-        // header-only builds: no body follows the two-field header
-        let mut msg = test_container_header();
+        // header-only builds: no body follows the two-field header, so
+        // the container form rejects before the build signs
+        let msg = test_container_header();
         let result = Builder::default()
             .with_signing_key(&mk)
             .with_message(&msg)
             .try_build();
-        assert!(result.is_ok());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
-        // a stub body rides behind the header unchecked
+        // a stub body rides behind the header: the body content stays
+        // the container producer's
+        let mut msg = test_container_header();
         msg.extend_from_slice(&[0x00, 0x00, 0x00]);
         let result = Builder::default()
             .with_signing_key(&mk)
