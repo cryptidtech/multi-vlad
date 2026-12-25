@@ -81,6 +81,53 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
     Ok(())
 }
 
+/// the attribute-set check the parse and builder paths share: a combined
+/// vlad signature carries exactly the two attributes the mint stamps
+///
+/// The `SigData` attribute rides the signature wire itself and the `Depth`
+/// attribute carries the one raw byte the merkle-Lamport mint stamps. The
+/// set is the same in every build: the mint writes the same two attributes
+/// in each. Any other attribute — the payload wrappers, the threshold
+/// attributes, or another scheme's fields — is a value the multiproof
+/// executor must never reach, so the check rejects it with
+/// [`VladError::ExtraAttribute`] before anything else reads the signature.
+///
+/// A signature that carries none of the two is not this check's concern:
+/// the `Depth` attribute is only stamped to the merkle-Lamport mints and
+/// the signature check rejects a signature whose data the `SigData`
+/// attribute does not carry.
+fn check_attribute_set(ms: &Multisig) -> Result<(), VladError> {
+    for id in ms.attributes.keys() {
+        if !matches!(id, AttrId::SigData | AttrId::Depth) {
+            return Err(VladError::ExtraAttribute(attribute_name(*id)));
+        }
+    }
+    Ok(())
+}
+
+/// the attribute's name, for the error message of a rejected id
+///
+/// The explicit match pins the boundary to every attribute the combined
+/// signature can carry: when the attribute crate grows a new id, the set
+/// check refuses to build before it decides whether the vlad signature
+/// accepts it.
+const fn attribute_name(id: AttrId) -> &'static str {
+    match id {
+        AttrId::SigData => "sig-data",
+        AttrId::Depth => "depth",
+        AttrId::PayloadEncoding => "payload-encoding",
+        AttrId::Scheme => "scheme",
+        AttrId::Threshold => "threshold",
+        AttrId::Limit => "limit",
+        AttrId::ShareIdentifier => "share-identifier",
+        AttrId::ThresholdData => "threshold-data",
+        AttrId::ThresholdDisclosure => "threshold-disclosure",
+        AttrId::EncryptedThresholdMeta => "encrypted-threshold-meta",
+        AttrId::ThresholdMetaCipher => "threshold-meta-cipher",
+        AttrId::SigIndex => "sig-index",
+    }
+}
+
 /// the leaf-0 rule the validation runs on a merkle-Lamport signature
 ///
 /// The vlad signature of a merkle-Lamport key is the one-leaf Lamport²
@@ -325,7 +372,8 @@ impl Vlad {
     }
 
     /// the structural rules the decode and the validation share: the null
-    /// sentinel, the combined signature, and the container form
+    /// sentinel, the attribute set of the combined signature, the
+    /// combined signature, and the container form
     ///
     /// The decode runs these rules alone, so the wire form of a `pqc`
     /// build stays permissive: a VLAD whose signature rides a codec the
@@ -338,6 +386,9 @@ impl Vlad {
         if self.0.is_null() {
             return Ok(());
         }
+        // the combined signature carries exactly the SigData and Depth
+        // attributes the mint stamps
+        check_attribute_set(&self.0)?;
         if self.0.message.is_empty() {
             return Err(VladError::NotCombined);
         }

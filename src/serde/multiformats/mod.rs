@@ -17,8 +17,9 @@
 //! signature covers are the message bytes the build wrote.
 //!
 //! The decode carries the structural rules the validation shares — the
-//! null sentinel, the combined signature, and the container form — and
-//! stays permissive about the signature codec: a VLAD whose signature
+//! null sentinel, the attribute set of the combined signature, the
+//! combined signature, and the container form — and stays permissive
+//! about the signature codec: a VLAD whose signature
 //! rides a codec the `pqc` allowlist refuses still decodes, and
 //! `Vlad::validate` rejects it.
 //!
@@ -143,8 +144,9 @@ impl<'a> TryFrom<&'a [u8]> for Vlad {
 /// returns the bytes behind it as the rest. One multiformats byte string
 /// is one Vlad, so the exact-slice [`TryFrom`] form rejects the trailing
 /// bytes. The decode runs the structural rules the validation shares —
-/// the null sentinel, the combined signature, and the container form —
-/// and stays permissive about the signature codec: under the `pqc`
+/// the null sentinel, the attribute set of the combined signature, the
+/// combined signature, and the container form — and stays permissive
+/// about the signature codec: under the `pqc`
 /// feature a VLAD whose signature rides a codec the allowlist refuses
 /// still decodes, and [`Vlad::validate`] rejects it.
 impl<'a> TryDecodeFrom<'a> for Vlad {
