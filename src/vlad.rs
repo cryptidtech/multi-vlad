@@ -330,7 +330,9 @@ impl Vlad {
     /// Validate that the inner Multisig is a combined signature with a valid
     /// multiproof container form message.
     ///
-    /// Null Vlads are exempt from validation (sentinel value).
+    /// The null sentinel is not a vlad: the validation rejects it with
+    /// [`VladError::Null`]. [`try_decode_allow_null`] is the explicit path
+    /// that keeps the sentinel for the places that mint it.
     ///
     /// Under the `pqc` feature the validation adds the allowlist: the
     /// signature the inner Multisig carries must be a merkle-Lamport
@@ -345,8 +347,10 @@ impl Vlad {
     ///
     /// # Errors
     ///
-    /// Returns [`VladError::NotCombined`] if the inner Multisig has an empty
-    /// message (detached signature). Returns [`VladError::ContainerForm`] if
+    /// Returns [`VladError::Null`] for the null sentinel,
+    /// [`VladError::ExtraAttribute`] for an attribute outside the combined
+    /// set, [`VladError::NotCombined`] if the inner Multisig has an empty
+    /// message (detached signature), and [`VladError::ContainerForm`] if
     /// the message is not the multiproof container form: the form check
     /// rejects every message whose leading varuint is not the
     /// multiproof-evidence sigil and whose second varuint is not the
@@ -359,10 +363,10 @@ impl Vlad {
         // build: only leaf 0 signs a vlad, so the re-wrapped deep-tree
         // signature rejects before the allowlist gates anything
         check_leaf_zero(&self.0)?;
-        // under the `pqc` feature the signature codec and its depth gate:
-        // the null sentinel stays exempt, the decode rejects nothing here
+        // under the `pqc` feature the signature codec and its depth gate;
+        // the null sentinel the structure check already rejected
         #[cfg(feature = "pqc")]
-        if !self.0.is_null() {
+        {
             let sig_codec = self.0.codec();
             if !PQC_SIG_CODECS.contains(&sig_codec) || self.0.depth() != Some(1) {
                 return Err(VladError::KeyNotAllowed(sig_codec).into());
@@ -382,9 +386,11 @@ impl Vlad {
     /// builder's container-form check runs before any sign call the same
     /// way.
     pub(crate) fn check_structure(&self) -> Result<(), VladError> {
-        // null Multisig is a valid sentinel value
+        // the null sentinel is not a vlad: the strict decode and the
+        // validation reject it, and the allow-null decode is the explicit
+        // path that keeps it
         if self.0.is_null() {
-            return Ok(());
+            return Err(VladError::Null);
         }
         // the combined signature carries exactly the SigData and Depth
         // attributes the mint stamps

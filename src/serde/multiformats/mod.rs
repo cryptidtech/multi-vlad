@@ -18,10 +18,13 @@
 //!
 //! The decode carries the structural rules the validation shares — the
 //! null sentinel, the attribute set of the combined signature, the
-//! combined signature, and the container form — and stays permissive
+//! combined signature, and the container form — and it stays permissive
 //! about the signature codec: a VLAD whose signature
 //! rides a codec the `pqc` allowlist refuses still decodes, and
-//! `Vlad::validate` rejects it.
+//! `Vlad::validate` rejects it. The null sentinel rejects in every
+//! strict form and [`multi_trait::TryDecodeFrom`] carries it no more;
+//! `Vlad::try_decode_allow_null` is the explicit path that keeps the
+//! sentinel for the places that mint it.
 //!
 //! With the `serde` feature, the binary serde form of a `Vlad` is these
 //! bytes, strict about trailing bytes. One multiformats byte string is
@@ -31,7 +34,7 @@
 
 use crate::{Error, Vlad, VladError};
 use multi_codec::Codec;
-use multi_trait::{EncodeInto, EncodeIntoBuffer, TryDecodeFrom};
+use multi_trait::{EncodeInto, EncodeIntoBuffer, Null, TryDecodeFrom};
 use multi_util::CodecInfo;
 
 /// The multiformats bytes of `value`, exactly as the binary serde form
@@ -54,7 +57,8 @@ pub(crate) fn to_wire(value: &Vlad) -> Vec<u8> {
 ///
 /// Returns the errors of the [`multi_trait::TryDecodeFrom`] decode of a
 /// Vlad: a missing
-/// or foreign sigil, a multisig that does not decode, a combined signature
+/// or foreign sigil, a multisig that does not decode, the null sentinel,
+/// an attribute outside the combined set, a combined signature
 /// whose message is empty, a message that is not the multiproof container
 /// form, and `multi_codec::Error::TrailingData` for an input that
 /// continues after the multisig.
@@ -144,7 +148,8 @@ impl<'a> TryFrom<&'a [u8]> for Vlad {
 /// returns the bytes behind it as the rest. One multiformats byte string
 /// is one Vlad, so the exact-slice [`TryFrom`] form rejects the trailing
 /// bytes. The decode runs the structural rules the validation shares —
-/// the null sentinel, the attribute set of the combined signature, the
+/// the null sentinel it rejects, the attribute set of the combined
+/// signature, the
 /// combined signature, and the container form — and stays permissive
 /// about the signature codec: under the `pqc`
 /// feature a VLAD whose signature rides a codec the allowlist refuses
@@ -161,7 +166,57 @@ impl<'a> TryDecodeFrom<'a> for Vlad {
         // decode the multisig
         let (ms, ptr) = multi_sig::Multisig::try_decode_from(ptr)?;
         let vlad = Self(ms);
-        // validate combined + container form
+        // validate the structural rules: the null sentinel rejects here
+        vlad.check_structure()?;
+        Ok((vlad, ptr))
+    }
+}
+
+impl Vlad {
+    /// Decode the wire form of a Vlad and let the null sentinel through
+    ///
+    /// The strict decode of a [`Vlad`] rejects the null sentinel: a null
+    /// value is not a vlad somebody signed, and the places that read
+    /// untrusted wire must not see the sentinel as one. The producers who
+    /// mint the sentinel for a placeholder slot are the exception, and
+    /// this function is their path: it decodes the same wire form the
+    /// strict decode reads and returns the sentinel where the strict
+    /// decode rejects it.
+    ///
+    /// The function never skips the checks of a value with content: a
+    /// vlad whose signature decodes runs the structural checks the strict
+    /// decode runs — the attribute set of the combined signature, the
+    /// combined signature, and the container form — and a wire form that
+    /// fails one rejects the same way. Only the null sentinel passes
+    /// without the checks, because no check applies to it and the strict
+    /// decode rejects it before any check would run.
+    ///
+    /// The stream semantics of the [`multi_trait::TryDecodeFrom`] form:
+    /// the function returns the vlad and the bytes behind it, so a caller
+    /// that reads a stream of values keeps its position.
+    ///
+    /// # Errors
+    ///
+    /// Returns the strict decode's rejections for every value with
+    /// content: a missing or foreign sigil, a multisig that does not
+    /// decode, an attribute outside the combined set, a combined signature
+    /// whose message is empty, and a message that is not the multiproof
+    /// container form. The null sentinel passes and the checks never run,
+    /// so no structural rejection arrives for it.
+    pub fn try_decode_allow_null(bytes: &[u8]) -> Result<(Self, &[u8]), Error> {
+        // decode the sigil
+        let (sigil, ptr) = Codec::try_decode_from(bytes)?;
+        if sigil != crate::vlad::SIGIL {
+            return Err(VladError::MissingSigil.into());
+        }
+        // decode the multisig
+        let (ms, ptr) = multi_sig::Multisig::try_decode_from(ptr)?;
+        let vlad = Self(ms);
+        if vlad.is_null() {
+            // the sentinel decodes: no structural check applies to it
+            return Ok((vlad, ptr));
+        }
+        // validate the structural rules of the content vlad
         vlad.check_structure()?;
         Ok((vlad, ptr))
     }

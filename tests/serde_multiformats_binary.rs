@@ -87,7 +87,10 @@ fn test_null_compact_tokens() {
         [0x87, 0x24, 0xb9, 0x24, 0, 0, 0]
     );
     let null = Vlad::null();
-    assert_tokens(
+    // the sentinel encodes; the strict decode rejects it, and
+    // `Vlad::try_decode_allow_null` is the path that keeps it
+    use serde_test::assert_ser_tokens;
+    assert_ser_tokens(
         &null.compact(),
         &[Token::BorrowedBytes(&[0x87, 0x24, 0xb9, 0x24, 0, 0, 0])],
     );
