@@ -1001,7 +1001,6 @@ mod tests {
                 .unwrap();
 
             let s = vlad.to_string();
-            println!("{}: ({}) {}", base_name(encoding), s.len(), s);
             assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
         }
     }
