@@ -59,10 +59,11 @@ fn test_vlad_serde_json() {
 fn test_null_vlad_serde_readable() {
     let v = Vlad::null();
 
-    // roundtrip through JSON (human-readable)
+    // the sentinel serializes; the readable decode rejects it like every
+    // strict decode, and `Vlad::try_decode_allow_null` is the wire path
+    // that keeps it
     let s = serde_json::to_string(&v).unwrap();
-    let deserialized: Vlad = serde_json::from_str(&s).unwrap();
-    assert_eq!(v, deserialized);
+    assert!(serde_json::from_str::<Vlad>(&s).is_err());
 
     // the null struct carries both fields
     let json: serde_json::Value = serde_json::from_str(&s).unwrap();

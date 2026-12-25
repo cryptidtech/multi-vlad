@@ -18,7 +18,8 @@ impl ser::Serialize for Vlad {
         S: ser::Serializer,
     {
         if serializer.is_human_readable() {
-            let message = Varbytes::encoded_new(self.encoding(), self.message.clone());
+            let message = Varbytes::encoded_new(self.encoding(), self.message.clone())
+                .map_err(ser::Error::custom)?;
             let mut ss = serializer.serialize_struct(crate::vlad::SIGIL.as_str(), 2)?;
             ss.serialize_field("message", &message)?;
             ss.serialize_field("commit", &self.commit)?;

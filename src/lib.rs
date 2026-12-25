@@ -129,7 +129,7 @@ pub use error::{Error, VladError};
 pub mod vlad;
 pub use vlad::{
     Builder, COMMIT_DIGEST_CODECS, COMMIT_DIGEST_LEN, CONTAINER_SIGIL, CONTAINER_VERSION,
-    DEFAULT_COMMIT_CODEC, EncodedVlad, Minted, Vlad, commit_digest, container,
+    DEFAULT_COMMIT_CODEC, EncodedVlad, MAX_MESSAGE_LEN, Minted, Vlad, commit_digest, container,
     try_build_genesis_ceremony,
 };
 

@@ -86,9 +86,17 @@ fn test_compact_carries_the_multiformats_bytes() {
 
 #[test]
 fn test_null_compact_tokens() {
+    use serde_test::assert_ser_tokens;
+
     assert_eq!(Vec::<u8>::from(Vlad::null()), NULL_WIREFORM);
     let null = Vlad::null();
-    assert_tokens(&null.compact(), &[Token::BorrowedBytes(&NULL_WIREFORM)]);
+    // the sentinel encodes; the strict decode rejects it, and
+    // `Vlad::try_decode_allow_null` is the path that keeps it
+    assert_ser_tokens(&null.compact(), &[Token::BorrowedBytes(&NULL_WIREFORM)]);
+    assert!(decode_serde(&NULL_WIREFORM).is_err());
+    let (decoded, rest) = Vlad::try_decode_allow_null(&NULL_WIREFORM).unwrap();
+    assert!(decoded.is_null());
+    assert_eq!(rest.len(), 0);
 }
 
 // the binary formats carry the multiformats bytes
