@@ -1,4 +1,4 @@
-[![](https://img.shields.io/badge/made%20by-Cryptid%20Technologies-gold.svg?style=flat-square)](https://cryptid.tech/)
+| `pqc` | no | The `pqc` profile of the multi-hash, multi-key, and multi-sig families. `Vlad::check_commit`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 commits of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or commit rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |[![](https://img.shields.io/badge/made%20by-Cryptid%20Technologies-gold.svg?style=flat-square)](https://cryptid.tech/)
 [![](https://img.shields.io/badge/project-provenance-purple.svg?style=flat-square)](https://github.com/cryptidtech/provenance-specifications/)
 [![](https://img.shields.io/badge/project-multiformats-blue.svg?style=flat-square)](https://github.com/cryptidtech/multiformats/)
 
@@ -9,13 +9,15 @@
 
 # multi-vlad
 
-Verifiable Long-Lived Address (VLAD) implementation: a combined `Multisig` whose message holds a multiproof container and whose signature is over that container, signed by an ephemeral key pair.
+Verifiable Long-Lived Address (VLAD) implementation: a multiproof container and the digest of the combined identity commit an ephemeral key pair signed over that container.
 
-A `Vlad` is a newtype over a combined `Multisig`. The `Multisig` message field holds a multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`) and carries the container version tag `66` in its header. The header reads as the five octets `81 80 c1 06 42`, and the container body rides behind it unchanged. The `Vlad` validates that the inner `Multisig` is combined (non-empty message) and that the message carries the container form. The form check reads the container sigil and the version tag only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
+A `Vlad` carries two fields. The message holds a multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`) and carries the container version tag `66` in its header. The header reads as the five octets `81 80 c1 06 42`, and the container body rides behind it unchanged. The commit digest is the 64-octet multihash of the canonical bytes of the combined `Multisig` an ephemeral key pair signed over the container. The `Vlad` validates that the message carries the container form and that the digest carries 64 octets, and `Vlad::check_commit` binds a commit to the VLAD: the commit embeds the message and hashes to the digest. The form check reads the container sigil and the version tag only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
 
-The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the signature bytes) plus a cryptographic commitment to a validation function (the signed multiproof container).
+The commit rides beside the record that verifies it, not in the VLAD. A one-time Lamport signature runs to tens of kilobytes, and the VLAD is the identifier every log entry, peer id, and record names: a VLAD over the 148-octet genesis lock of provenance-log is 218 octets, and the 98 KiB commit rides in the genesis entry alone.
 
-This crate contains only the `Vlad` half of the former `bs-multicid` workspace crate. The `Cid` half lives in the standalone `multi-cid` crate. The split lets a downstream crate depend on only the type it needs: `multi-vlad` depends on `multi-key` and `multi-sig` but not on `multi-hash`, which was only required by `Cid`.
+The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the digest of the signature) plus a cryptographic commitment to a validation function (the signed multiproof container).
+
+This crate contains only the `Vlad` half of the former `bs-multicid` workspace crate. The `Cid` half lives in the standalone `multi-cid` crate. The split lets a downstream crate depend on only the type it needs: `multi-vlad` depends on `multi-key` and `multi-sig` for the commit it names, and on `multi-hash` for the digest of that commit.
 
 ## Table of Contents
 
@@ -32,16 +34,17 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 
 ## Features
 
-- `Vlad` newtype over a combined `Multisig`.
+- `Vlad` over a container message and a 64-octet commit digest.
 - Container-form validation: rejects messages whose leading varuint is not the `multiproof-evidence` sigil or whose version tag is not `66`.
-- Combined-signature validation: rejects detached signatures (empty message).
-- `verify()` against the signing key via `multi-key` and `multi-sig`. `verify()` rejects the null VLAD with `VladError::Null`, runs the validation first, and pins the algorithm: the signature codec of the VLAD must be the codec `multi_key::signature_codec` reports for the key, or `VladError::CodecMismatch` rejects before any signature check.
-- Builder pattern for `Vlad` from a signing key and a multiproof container message. The stateless `try_build` rejects the stateful key codecs (the merkle-Lamport keys and the XMSS keys) with `VladError::StatefulKey` before any sign call; `try_build_advance` is the stateful path and returns the advanced key the caller persists.
+- Digest-length validation: rejects a commit digest of another length than 64 octets.
+- `check_commit()` binds a combined `Multisig` to the VLAD: the commit embeds the message (`VladError::MessageMismatch` otherwise) and hashes to the digest under the digest's codec (`VladError::CommitMismatch` otherwise); a detached signature rejects with `VladError::NotCombined`.
+- `verify()` against the signing key via `multi-key` and `multi-sig`. `verify()` runs `check_commit()` first — so it rejects the null VLAD with `VladError::Null` — and pins the algorithm: the signature codec of the commit must be the codec `multi_key::signature_codec` reports for the key, or `VladError::CodecMismatch` rejects before any signature check.
+- Builder pattern for a `Minted { vlad, commit }` pair from a signing key and a multiproof container message, with `with_commit_codec` for the digest codec (BLAKE3 at 64 octets by default). The stateless `try_build` rejects the stateful key codecs (the merkle-Lamport keys and the XMSS keys) with `VladError::StatefulKey` before any sign call; `try_build_advance` is the stateful path and returns the advanced key the caller persists.
 - Exact-slice decode: `TryFrom<&[u8]>` rejects bytes behind one VLAD with the `TrailingData` error of `multi-codec`; the `TryDecodeFrom` stream form keeps returning the rest.
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
 - `container()`: frames the container header the form check reads and appends the container body unchanged.
 - `try_build_genesis_ceremony`: the two-leaf genesis ceremony over one ephemeral key.
-- Serde integration under the `serde` feature. The `serde` feature enables `multiformats`. Human-readable formats give a struct with a `multisig` field, and binary formats give the multiformats bytes.
+- Serde integration under the `serde` feature. The `serde` feature enables `multiformats`. Human-readable formats give a struct with a `message` multibase string and a `commit` multihash, and binary formats give the multiformats bytes.
 
 ## Install
 
@@ -49,7 +52,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.10"
+multi-vlad = "0.11"
 ```
 
 MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `serde` feature enables `multiformats`, and the binary serde pass writes the multiformats wire.
@@ -57,7 +60,7 @@ MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `se
 ## Usage
 
 ```rust
-use multi_vlad::Builder;
+use multi_vlad::{Builder, Minted};
 use multi_key::EncodedMultikey;
 
 let mk = EncodedMultikey::try_from(
@@ -67,14 +70,15 @@ let mk = EncodedMultikey::try_from(
 // reads, then the container body
 let msg = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
-let vlad = Builder::default()
+let Minted { vlad, commit } = Builder::default()
     .with_signing_key(&mk)
     .with_message(&msg)
     .try_build()
     .unwrap();
 
-// verify the Vlad against the signing key
-vlad.verify(&mk).unwrap();
+// bind the commit to the Vlad and verify it against the signing key
+vlad.check_commit(&commit).unwrap();
+vlad.verify(&commit, &mk).unwrap();
 
 // round-trip through bytes
 let bytes: Vec<u8> = vlad.clone().into();
@@ -86,14 +90,15 @@ assert_eq!(vlad, decoded);
 
 `try_build_genesis_ceremony` mints the genesis signature pair the
 container-era genesis records from one ephemeral key: leaf 0 signs the
-genesis container as the combined identity commit — the `Vlad` — and leaf 1
+genesis container as the combined identity commit — whose digest the `Vlad`
+carries — and leaf 1
 signs the detached genesis authorization message the genesis transcript
 checks. The pool of the ephemeral key must hold exactly two leaves, the
 depth-1 merkle tree: a pool of another size rejects with
 `VladError::PoolNotTwoLeaves` before any signature.
 
 ```rust
-use multi_vlad::try_build_genesis_ceremony;
+use multi_vlad::{DEFAULT_COMMIT_CODEC, Minted, try_build_genesis_ceremony};
 
 // the ephemeral two-leaf merkle-Lamport key: the pool holds exactly
 // the two leaves the ceremony spends
@@ -111,8 +116,10 @@ let ephemeral = multi_key::Builder::new_from_random_bytes_with_depth(
 // for the detached authorization
 let container = multi_vlad::container(&[0x0a, 0x0b, 0x0c]);
 
-let (vlad, authorization) =
-    try_build_genesis_ceremony(&ephemeral, &container, &container).unwrap();
+let (Minted { vlad, commit }, authorization) =
+    try_build_genesis_ceremony(&ephemeral, &container, &container, DEFAULT_COMMIT_CODEC)
+        .unwrap();
+vlad.check_commit(&commit).unwrap();
 ```
 
 The ceremony consumes both leaves and drops the advanced key state of the
@@ -155,11 +162,11 @@ and the seed it came from.
 The former `bs-multicid` workspace crate contained two types: `Cid` and `Vlad`. These types do not import from each other. They have disjoint dependency sets:
 
 - `Cid` needs `multi-hash` for the `Multihash` field.
-- `Vlad` needs `multi-key` and `multi-sig` for the inner `Multisig`.
+- `Vlad` needs `multi-key` and `multi-sig` for the commit it names, and `multi-hash` for the digest of the commit.
 
 Splitting the crate lets a downstream crate depend on only the type it needs. One historic consumer of the earlier releases needed `Cid` but not `Vlad`, so it pulled in neither `multi-key` nor `multi-sig`. That consumer retired before the 0.4.0 release.
 
-The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. `Vlad` does not depend on `multi-hash`. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil and the container version tag. The executor that runs the lock containers lives in `provenance-log`.
+The `multi-vlad` crate is the `Vlad` half. The `multi-cid` crate is the `Cid` half. The container message is opaque bytes; the code validates the `multiproof-evidence` sigil and the container version tag. The executor that runs the lock containers lives in `provenance-log`.
 
 ## Testing
 

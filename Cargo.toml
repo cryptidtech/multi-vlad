@@ -1,6 +1,6 @@
 [package]
 name = "multi-vlad"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -16,6 +16,7 @@ default = ["std", "serde", "multiformats"]
 std = [
   "multi-base/std",
   "multi-codec/std",
+  "multi-hash/std",
   "multi-key/std",
   "multi-sig/std",
   "multi-trait/std",
@@ -29,6 +30,7 @@ std = [
 # `serde::multiformats`.
 multiformats = [
   "multi-codec/multiformats",
+  "multi-hash/multiformats",
   "multi-key/multiformats",
   "multi-sig/multiformats",
   "multi-util/multiformats",
@@ -37,13 +39,14 @@ multiformats = [
 # profile on, `Vlad::validate`, `Vlad::verify`, and the builder accept
 # only the merkle-Lamport keys and the depth-1 signatures of the
 # 384/512-bit hash rows, and the decode stays permissive.
-pqc = ["multi-key/pqc", "multi-sig/pqc"]
+pqc = ["multi-hash/pqc", "multi-key/pqc", "multi-sig/pqc"]
 # The serde traits of `Vlad`. The feature enables the one wire form, the
 # `multiformats` feature.
 serde = [
   "dep:serde",
   "multiformats",
   "multi-codec/serde",
+  "multi-hash/serde",
   "multi-key/serde",
   "multi-sig/serde",
   "multi-util/serde",
@@ -56,6 +59,10 @@ wasm = []
 [dependencies]
 multi-base = { version = "1.1", default-features = false }
 multi-codec = { version = "4.2", default-features = false }
+multi-hash = { version = "5.1", default-features = false, features = [
+  "blake3",
+  "sha2",
+] }
 multi-key = { version = "5.0", default-features = false, features = [
   "bcrypt",
   "bls12-381",

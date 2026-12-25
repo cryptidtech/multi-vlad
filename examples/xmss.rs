@@ -25,7 +25,7 @@
 use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey};
 use multi_util::CodecInfo;
-use multi_vlad::{Builder, Vlad};
+use multi_vlad::{Builder, Minted, Vlad};
 
 fn main() {
     // 1. Generate a random XMSS-SHA2_10_256 signing key (the ephemeral key pair).
@@ -47,24 +47,25 @@ fn main() {
     //    (combined=true). XMSS is a stateful scheme, so the build goes
     //    through the stateful path: `try_build` refuses a stateful key
     //    codec with `VladError::StatefulKey`, and this call consumes leaf 0
-    //    and returns the advanced key state the caller must persist.
-    let (vlad, advanced): (Vlad, Multikey) = Builder::default()
+    //    and returns the advanced key state the caller must persist, beside
+    //    the Vlad and the commit the Vlad names.
+    let (Minted { vlad, commit }, advanced): (Minted, Multikey) = Builder::default()
         .with_signing_key(&mk)
         .with_message(&container)
         .try_build_advance()
         .unwrap();
 
-    // 4. Validate the Vlad structure: combined signature + container form.
+    // 4. Validate the Vlad structure: container form + digest length.
     vlad.validate().unwrap();
 
     // 5. Extract the multiproof container.
     assert_eq!(vlad.message(), &container[..]);
 
-    // 6. Verify the signature over the container against the signing key.
+    // 6. Verify the commit over the container against the signing key.
     //    The advanced key verifies the same tree root, so it verifies the
     //    vlad too: the caller must persist it for the next signature.
-    vlad.verify(&mk).unwrap();
-    vlad.verify(&advanced).unwrap();
+    vlad.verify(&commit, &mk).unwrap();
+    vlad.verify(&commit, &advanced).unwrap();
 
     // 7. Round-trip through the multiformats bytes.
     #[cfg(feature = "multiformats")]
@@ -72,8 +73,9 @@ fn main() {
         let bytes: Vec<u8> = vlad.clone().into();
         let decoded = Vlad::try_from(&bytes[..]).unwrap();
         assert_eq!(vlad, decoded);
-        decoded.verify(&mk).unwrap();
-        println!("  total bytes: {}", bytes.len());
+        decoded.verify(&commit, &mk).unwrap();
+        println!("  vlad bytes:   {}", bytes.len());
+        println!("  commit bytes: {}", Vec::<u8>::from(&commit).len());
     }
 
     println!("XMSS-SHA2_10_256 Vlad built and verified successfully");

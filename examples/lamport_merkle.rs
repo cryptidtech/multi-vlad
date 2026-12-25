@@ -22,7 +22,7 @@ use multi_key::{Builder as MkBuilder, Multikey, ViewBuilder};
 use multi_util::CodecInfo as _;
 #[cfg(feature = "multiformats")]
 use multi_vlad::Vlad;
-use multi_vlad::try_build_genesis_ceremony;
+use multi_vlad::{DEFAULT_COMMIT_CODEC, Minted, try_build_genesis_ceremony};
 
 fn main() {
     // 1. Generate a random depth-1 merkle-Lamport signing key (the ephemeral
@@ -45,21 +45,24 @@ fn main() {
 
     // 3. Run the two-leaf genesis ceremony. Both messages pass the
     //    container-form gate before any leaf is spent, the pool starts at
-    //    leaf 0, and the ceremony returns the Vlad and the detached leaf-1
-    //    signature while the key state after the second signature drops
+    //    leaf 0, and the ceremony returns the Vlad with its commit and the
+    //    detached leaf-1 signature while the key state after the second signature drops
     //    through the Zeroizing key-material flow — the ceremony surface
     //    offers no handle on it, so nothing is persisted.
-    let (vlad, leaf_1) = try_build_genesis_ceremony(&mk, &container, &leaf_1_message).unwrap();
+    let (Minted { vlad, commit }, leaf_1) =
+        try_build_genesis_ceremony(&mk, &container, &leaf_1_message, DEFAULT_COMMIT_CODEC).unwrap();
 
-    // 4. Validate the Vlad structure: combined signature + container form.
+    // 4. Validate the Vlad structure — container form + digest length — and
+    //    bind the commit the Vlad names.
     vlad.validate().unwrap();
+    vlad.check_commit(&commit).unwrap();
     assert_eq!(vlad.message(), &container[..]);
 
     // 5. Verify both leaves. The merkle root does not change as the state
     //    advances, so the original ephemeral key verifies both signatures —
-    //    the combined commit directly, and the detached leaf-1 signature
-    //    against its message bytes.
-    vlad.verify(&mk).unwrap();
+    //    the combined commit through the Vlad, and the detached leaf-1
+    //    signature against its message bytes.
+    vlad.verify(&commit, &mk).unwrap();
     ViewBuilder::new(&mk)
         .verify()
         .build()
@@ -73,8 +76,9 @@ fn main() {
         let bytes: Vec<u8> = vlad.clone().into();
         let decoded = Vlad::try_from(&bytes[..]).unwrap();
         assert_eq!(vlad, decoded);
-        decoded.verify(&mk).unwrap();
+        decoded.verify(&commit, &mk).unwrap();
         println!("  vlad total bytes:  {}", bytes.len());
+        println!("  commit bytes:      {}", Vec::<u8>::from(&commit).len());
     }
 
     println!(

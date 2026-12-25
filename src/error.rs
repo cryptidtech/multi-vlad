@@ -9,12 +9,18 @@ pub enum Error {
     /// A multicodec decoding error
     #[error(transparent)]
     Multicodec(#[from] multi_codec::Error),
+    /// A multihash error
+    #[error(transparent)]
+    Multihash(#[from] multi_hash::Error),
     /// A multikey error
     #[error(transparent)]
     Multikey(#[from] multi_key::Error),
     /// A multisig error
     #[error(transparent)]
     Multisig(#[from] multi_sig::Error),
+    /// A multiutil error
+    #[error(transparent)]
+    Multiutil(#[from] multi_util::Error),
     /// Vlad error
     #[error(transparent)]
     Vlad(#[from] VladError),
@@ -33,9 +39,36 @@ pub enum VladError {
     /// Missing message
     #[error("Missing message")]
     MissingMessage,
-    /// Multisig is not a combined signature (message is empty)
-    #[error("Vlad Multisig is not a combined signature")]
+    /// The commit is not a combined signature (message is empty)
+    ///
+    /// The combined identity commit embeds the container message it
+    /// signs, so [`crate::Vlad::from_commit`] and
+    /// [`crate::Vlad::check_commit`] reject a detached signature.
+    #[error("the vlad commit is not a combined signature")]
     NotCombined,
+    /// The commit digest of a Vlad does not carry 64 octets
+    ///
+    /// Every VLAD carries a [`crate::vlad::COMMIT_DIGEST_LEN`] octet
+    /// digest of its commit. A digest of another length rejects at the
+    /// decode, at [`crate::Vlad::validate`], and at the builder, with
+    /// the length it carried in the field.
+    #[error("the vlad commit digest carries {0} octets, not 64")]
+    CommitDigestLength(usize),
+    /// The commit does not hash to the digest the Vlad carries
+    ///
+    /// [`crate::Vlad::check_commit`] recomputes the digest of the
+    /// canonical bytes of the commit under the codec of the Vlad's digest
+    /// and compares. A commit of other bytes is not the commit the VLAD
+    /// names.
+    #[error("the commit does not hash to the digest the vlad carries")]
+    CommitMismatch,
+    /// The commit embeds another message than the Vlad carries
+    ///
+    /// The combined identity commit signs the container the VLAD
+    /// carries, so [`crate::Vlad::check_commit`] rejects a commit whose
+    /// embedded message is not the VLAD's message.
+    #[error("the commit embeds another message than the vlad carries")]
+    MessageMismatch,
     /// The message of a Vlad is not the multiproof container form
     ///
     /// The form check rejects every message whose leading varuint is not
@@ -74,14 +107,14 @@ pub enum VladError {
     /// any signature.
     #[error("the genesis ceremony's pool does not hold exactly two leaves")]
     PoolNotTwoLeaves,
-    /// The null VLAD carries nothing to verify
+    /// The null VLAD names nothing to verify
     ///
     /// The null VLAD is the sentinel the decode keeps
     /// and [`crate::Vlad::validate`] accepts, so a placeholder can ride
-    /// the wire. [`crate::Vlad::verify`] and the [`crate::Builder`]
-    /// reject the sentinel: it carries no signature, so nothing about it
-    /// can verify.
-    #[error("a null vlad carries no signature to verify")]
+    /// the wire. [`crate::Vlad::check_commit`] and [`crate::Vlad::verify`]
+    /// reject the sentinel: it names no commit, so nothing about it can
+    /// verify.
+    #[error("a null vlad names no commit to verify")]
     Null,
     /// The signature codec of the vlad disagrees with the key that
     /// verifies it
@@ -131,8 +164,10 @@ impl Error {
     pub const fn kind(&self) -> &str {
         match self {
             Self::Multicodec(_) => "Multicodec",
+            Self::Multihash(_) => "Multihash",
             Self::Multikey(_) => "Multikey",
             Self::Multisig(_) => "Multisig",
+            Self::Multiutil(_) => "Multiutil",
             Self::Vlad(_) => "Vlad",
         }
     }
@@ -192,10 +227,7 @@ mod tests {
     fn test_null_error() {
         let err = Error::Vlad(VladError::Null);
         assert_eq!(err.kind(), "Vlad");
-        assert_eq!(
-            err.to_string(),
-            "a null vlad carries no signature to verify"
-        );
+        assert_eq!(err.to_string(), "a null vlad names no commit to verify");
     }
 
     #[test]

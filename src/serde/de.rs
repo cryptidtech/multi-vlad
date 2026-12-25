@@ -2,12 +2,15 @@
 //! The serde `Deserialize` impl of [`crate::Vlad`]
 //!
 //! Binary formats carry the multiformats wire bytes: the sigil varuint,
-//! then the multiformats bytes of the combined multisig. The
-//! human-readable forms carry the name-readable struct of the type.
+//! the length-prefixed container message, and the multiformats bytes of
+//! the commit digest. The human-readable forms carry the name-readable
+//! struct of the type: the `message` as a multibase string and the
+//! `commit` as the readable multihash.
 
 use crate::Vlad;
 use core::fmt;
-use multi_sig::Multisig;
+use multi_hash::Multihash;
+use multi_util::EncodedVarbytes;
 use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, Visitor},
@@ -19,12 +22,13 @@ impl<'de> Deserialize<'de> for Vlad {
     where
         D: Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["multisig"];
+        const FIELDS: &[&str] = &["message", "commit"];
 
         #[derive(Deserialize)]
         #[serde(field_identifier, rename_all = "lowercase")]
         enum Field {
-            Multisig,
+            Message,
+            Commit,
         }
 
         struct VladVisitor;
@@ -40,26 +44,34 @@ impl<'de> Deserialize<'de> for Vlad {
             where
                 V: MapAccess<'de>,
             {
-                let mut multisig = None;
+                let mut message: Option<Vec<u8>> = None;
+                let mut commit: Option<Multihash> = None;
                 while let Some(key) = map.next_key()? {
                     match key {
-                        Field::Multisig => {
-                            if multisig.is_some() {
-                                return Err(Error::duplicate_field("multisig"));
+                        Field::Message => {
+                            if message.is_some() {
+                                return Err(Error::duplicate_field("message"));
                             }
-                            let ms: Multisig = map.next_value()?;
-                            multisig = Some(ms);
+                            let encoded: EncodedVarbytes = map.next_value()?;
+                            message = Some(encoded.to_inner().to_inner());
+                        }
+                        Field::Commit => {
+                            if commit.is_some() {
+                                return Err(Error::duplicate_field("commit"));
+                            }
+                            commit = Some(map.next_value()?);
                         }
                     }
                 }
-                let multisig = multisig.ok_or_else(|| Error::missing_field("multisig"))?;
-                let vlad = Vlad(multisig);
+                let message = message.ok_or_else(|| Error::missing_field("message"))?;
+                let commit = commit.ok_or_else(|| Error::missing_field("commit"))?;
+                let vlad = Vlad::new(&message, commit);
                 // the readable form carries the structural rules the
-                // decode shares: the null sentinel, the combined
-                // signature, and the container form. `Vlad::validate`
-                // runs the `pqc` allowlist on top, so the parse of a
-                // vlad whose signature rides a codec the profile refuses
-                // stays permissive.
+                // decode shares: the null sentinel, the container form,
+                // and the digest length. `Vlad::check_commit` runs the
+                // `pqc` allowlist over the commit, so the parse of a vlad
+                // whose commit rides a codec the profile refuses stays
+                // permissive.
                 vlad.check_structure()
                     .map_err(|e| Error::custom(e.to_string()))?;
                 Ok(vlad)

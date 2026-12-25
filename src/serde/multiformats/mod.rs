@@ -5,22 +5,20 @@
 //! `multi-trait` impl of [`crate::Vlad`] and the multiformats byte
 //! conversions.
 //! The outer wire of a `Vlad` is the multiformats form of the crate: the
-//! Vlad sigil varuint, then the multiformats bytes of the combined
-//! multisig (the multisig sigil, the signature codec, the length-prefixed
-//! message, the count and varuint codes of the attributes, and each
-//! attribute as the length-prefixed bytes of its value).
+//! Vlad sigil varuint, the length-prefixed container message, and the
+//! multiformats bytes of the commit digest (the hash codec varuint, then
+//! the length-prefixed digest).
 //!
-//! The signature of the `Vlad` covers the message of the combined
-//! multisig: the container bytes the form check passed. In this form the
-//! message rides length-prefixed behind the attribute frame, and the
-//! signature rides as the `SigData` attribute value, so the bytes a
-//! signature covers are the message bytes the build wrote.
+//! The commit digest names the combined identity commit the ephemeral
+//! key signed over the message. The commit itself rides beside the record
+//! that verifies it, not in the VLAD: a one-time Lamport signature runs to
+//! tens of kilobytes, and the VLAD is the identifier every record names.
 //!
 //! The decode carries the structural rules the validation shares — the
-//! null sentinel, the combined signature, and the container form — and
-//! stays permissive about the signature codec: a VLAD whose signature
-//! rides a codec the `pqc` allowlist refuses still decodes, and
-//! `Vlad::validate` rejects it.
+//! null sentinel, the container form, and the digest length — and stays
+//! permissive about the commit: a VLAD whose digest names a commit the
+//! `pqc` allowlist refuses still decodes, and `Vlad::check_commit`
+//! rejects the commit.
 //!
 //! With the `serde` feature, the binary serde form of a `Vlad` is these
 //! bytes, strict about trailing bytes. One multiformats byte string is
@@ -30,8 +28,9 @@
 
 use crate::{Error, Vlad, VladError};
 use multi_codec::Codec;
+use multi_hash::Multihash;
 use multi_trait::{EncodeInto, EncodeIntoBuffer, TryDecodeFrom};
-use multi_util::CodecInfo;
+use multi_util::{CodecInfo, Varbytes};
 
 /// The multiformats bytes of `value`, exactly as the binary serde form
 /// writes them
@@ -44,7 +43,7 @@ pub(crate) fn to_wire(value: &Vlad) -> Vec<u8> {
 /// form reads it
 ///
 /// One serialized value is exactly one Vlad, so an input that carries
-/// trailing bytes behind the multisig rejects. A stream that may carry
+/// trailing bytes behind the digest rejects. A stream that may carry
 /// more values behind one Vlad keeps using the
 /// [`multi_trait::TryDecodeFrom`] form,
 /// which returns the remaining bytes.
@@ -53,10 +52,10 @@ pub(crate) fn to_wire(value: &Vlad) -> Vec<u8> {
 ///
 /// Returns the errors of the [`multi_trait::TryDecodeFrom`] decode of a
 /// Vlad: a missing
-/// or foreign sigil, a multisig that does not decode, a combined signature
-/// whose message is empty, a message that is not the multiproof container
-/// form, and `multi_codec::Error::TrailingData` for an input that
-/// continues after the multisig.
+/// or foreign sigil, a message or a digest that does not decode, a
+/// message that is not the multiproof container form, a digest of
+/// another length than 64 octets, and `multi_codec::Error::TrailingData`
+/// for an input that continues after the digest.
 #[cfg(feature = "serde")]
 pub(crate) fn from_wire(bytes: &[u8]) -> Result<Vlad, Error> {
     let (vlad, rest) = Vlad::try_decode_from(bytes)?;
@@ -67,7 +66,7 @@ pub(crate) fn from_wire(bytes: &[u8]) -> Result<Vlad, Error> {
 }
 
 /// the trailing-byte rejection the exact-slice decodes run: the byte count
-/// the multisig consumed and the count that remained
+/// the VLAD consumed and the count that remained
 ///
 /// The exact-slice forms — [`TryFrom`] and the binary serde decode — carry
 /// the counts of `multi_codec::Error::TrailingData`, so a caller that
@@ -81,17 +80,17 @@ const fn reject_trailing(bytes: &[u8], rest: &[u8]) -> Error {
     })
 }
 
-/// The multiformats bytes of a borrowed `Vlad` without cloning the
-/// multisig bytes
+/// The multiformats bytes of a borrowed `Vlad`
 impl From<&Vlad> for Vec<u8> {
     fn from(vlad: &Vlad) -> Self {
         let mut v = Self::default();
         // add the sigil
         let sigil_bytes: Self = vlad.codec().into();
         v.extend_from_slice(&sigil_bytes);
-        // add the multisig
-        let ms_bytes: Self = vlad.multisig().into();
-        v.extend_from_slice(&ms_bytes);
+        // add the length-prefixed container message
+        v.extend_from_slice(&Varbytes::new(vlad.message.clone()).encode_into());
+        // add the commit digest
+        v.extend_from_slice(&Self::from(&vlad.commit));
         v
     }
 }
@@ -119,7 +118,7 @@ impl EncodeIntoBuffer for Vlad {
 /// Vlad
 ///
 /// One multiformats byte string is one Vlad: an input that carries
-/// trailing bytes behind the multisig rejects with
+/// trailing bytes behind the digest rejects with
 /// `multi_codec::Error::TrailingData`, which carries the consumed and the
 /// remaining byte counts. A stream that may carry more values behind one
 /// Vlad keeps using the [`TryDecodeFrom`] form, which returns the
@@ -143,10 +142,10 @@ impl<'a> TryFrom<&'a [u8]> for Vlad {
 /// returns the bytes behind it as the rest. One multiformats byte string
 /// is one Vlad, so the exact-slice [`TryFrom`] form rejects the trailing
 /// bytes. The decode runs the structural rules the validation shares —
-/// the null sentinel, the combined signature, and the container form —
-/// and stays permissive about the signature codec: under the `pqc`
-/// feature a VLAD whose signature rides a codec the allowlist refuses
-/// still decodes, and [`Vlad::validate`] rejects it.
+/// the null sentinel, the container form, and the digest length — and
+/// stays permissive about the commit the digest names: under the `pqc`
+/// feature a VLAD whose commit rides a codec the allowlist refuses still
+/// decodes, and [`Vlad::check_commit`] rejects the commit.
 impl<'a> TryDecodeFrom<'a> for Vlad {
     type Error = Error;
 
@@ -156,10 +155,15 @@ impl<'a> TryDecodeFrom<'a> for Vlad {
         if sigil != crate::vlad::SIGIL {
             return Err(VladError::MissingSigil.into());
         }
-        // decode the multisig
-        let (ms, ptr) = multi_sig::Multisig::try_decode_from(ptr)?;
-        let vlad = Self(ms);
-        // validate combined + container form
+        // decode the length-prefixed container message
+        let (message, ptr) = Varbytes::try_decode_from(ptr)?;
+        // decode the commit digest
+        let (commit, ptr) = Multihash::try_decode_from(ptr)?;
+        let vlad = Self {
+            message: message.to_inner(),
+            commit,
+        };
+        // validate the container form and the digest length
         vlad.check_structure()?;
         Ok((vlad, ptr))
     }

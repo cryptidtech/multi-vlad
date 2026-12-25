@@ -5,6 +5,76 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 0.11.0 — the compact VLAD
+
+The identifier release. A VLAD carries the container message and the
+64-octet digest of the combined identity commit, not the commit. The
+commit — a one-time Lamport² signature of ~98 KiB under the `pqc`
+profile — rides beside the record that verifies it, and the VLAD that
+every log entry, peer id, and record names is a few hundred octets: a
+VLAD over the 148-octet genesis lock of provenance-log is 218 octets,
+down from 98,534.
+
+Why a digest, and why keep the message. The VLAD is a random identifier
+plus a commitment to a validation function. The randomness is the
+signature's; its digest keeps the randomness and the binding (the
+digest commits to the message and the signature bytes), while the
+message stays readable so a verifier can mount the first lock without
+the commit in hand. The commit material is needed where genesis is
+verified and nowhere else, so it moves there. A VLAD still binds to the
+genesis lock and the ephemeral key: `check_commit` recomputes the digest
+of the commit under the digest's own codec and compares, and rejects a
+commit whose embedded message is not the VLAD's.
+
+### Changed
+
+- **Breaking — the `Vlad` form.** `Vlad` is a struct of two fields, the
+  container `message` and the commit `digest` (a `multi_hash::Multihash`),
+  not a newtype over a `Multisig`. `Vlad::new(message, commit)` builds one
+  from its parts, `Vlad::from_commit(&multisig, codec)` builds the VLAD a
+  commit mints, `Vlad::message()` keeps its meaning, and `Vlad::commit()`
+  returns the digest. `Vlad::multisig()` leaves with the field.
+- **Breaking — the wire form.** The multiformats bytes are the Vlad sigil
+  varuint, the length-prefixed container message, and the multiformats
+  bytes of the commit multihash. The readable serde struct carries a
+  `message` multibase string and a `commit` multihash in place of the
+  `multisig` field. The null sentinel encodes as the five octets
+  `87 24 00 00 00`.
+- **Breaking — `Vlad::verify(commit, mk)`.** The verify takes the commit
+  it checks. It runs `check_commit` first, then the `pqc` key gate, the
+  codec pin, and the signature check, as before.
+- **Breaking — the builder returns `Minted { vlad, commit }`.**
+  `Builder::try_build` returns the pair, and `Builder::try_build_advance`
+  returns the pair and the advanced key. The encoded builders
+  (`try_build_encoded`, `try_build_advance_encoded`, `with_base_encoding`)
+  leave: wrap the VLAD in `EncodedVlad::new(base, minted.vlad)`.
+- **Breaking — `try_build_genesis_ceremony` takes the commit codec** as
+  its fourth argument and returns `(Minted, Multisig)`.
+- **The validation reads the VLAD alone.** `Vlad::validate` checks the
+  container form and the digest length; under `pqc` the signature
+  allowlist moves to `check_commit`, where the commit is.
+- The `pqc` feature forwards to `multi-hash/pqc` beside the multi-key
+  and multi-sig profiles.
+
+### Added
+
+- `Vlad::check_commit(&Multisig)`: the binding of a commit to the VLAD.
+  The commit must be combined, embed the VLAD's message, pass the `pqc`
+  allowlist under the profile, and hash to the digest under the digest's
+  codec. It runs no signature check, so a verifier that holds the
+  public key alone can bind the commit and run its own signature check.
+- `commit_digest(&Multisig, Codec)`: the digest rule of a commit, at the
+  64-octet output.
+- `COMMIT_DIGEST_LEN` (64) and `DEFAULT_COMMIT_CODEC` (BLAKE3).
+- `Builder::with_commit_codec(Codec)`: the digest codec of the build.
+- The `VladError` variants `CommitDigestLength(usize)`, `CommitMismatch`,
+  and `MessageMismatch`, and the `Error` variants `Multihash` and
+  `Multiutil`.
+- The `multi-hash` dependency (`blake3`, `sha2`), already in the tree
+  through multi-key.
+
 ## [0.10.0] - 2026-12-22
 
 The pq-hardening release. The weak checks close: the verify path rejects

@@ -3,6 +3,7 @@ use crate::{Error, VladError};
 use core::fmt;
 use multi_base::Base;
 use multi_codec::Codec;
+use multi_hash::{Builder as MultihashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder, signature_codec};
 use multi_sig::Multisig;
 use multi_trait::{Null, TryDecodeFrom};
@@ -26,6 +27,21 @@ pub const CONTAINER_SIGIL: Codec = Codec::MultiproofEvidence;
 /// tag the header carries behind the container sigil, and a message whose
 /// version field carries another value rejects at the container-form check.
 pub const CONTAINER_VERSION: u64 = 66;
+
+/// the octet length of the commit digest a VLAD carries
+///
+/// The commit digest is the multihash of the canonical multiformats bytes
+/// of the combined identity commit, and every VLAD carries a 64-octet
+/// digest: the full output of the 512-bit rows, or the 64-octet output of
+/// an XOF row. A digest of another length rejects at
+/// [`VladError::CommitDigestLength`].
+pub const COMMIT_DIGEST_LEN: usize = 64;
+
+/// the default codec of the commit digest
+///
+/// BLAKE3 at the 64-octet output. The [`Builder`] digests the commit under
+/// this codec unless [`Builder::with_commit_codec`] names another.
+pub const DEFAULT_COMMIT_CODEC: Codec = Codec::Blake3;
 
 /// the canonical wire bytes of a multiproof container
 ///
@@ -81,6 +97,40 @@ fn check_container_form(msg: &[u8]) -> Result<(), VladError> {
     Ok(())
 }
 
+/// the commit digest of one combined identity commit
+///
+/// The digest is the multihash of the canonical multiformats bytes of
+/// `commit` under `codec`, at the [`COMMIT_DIGEST_LEN`] output: the fixed
+/// output of a 512-bit row, or the 64-octet output of an XOF row. The
+/// digest a VLAD carries is this value, so a verifier recomputes it from
+/// the commit it holds and compares.
+///
+/// # Errors
+///
+/// Returns the multi-hash rejection of a codec that is not a hash codec,
+/// that the build does not serve, or whose fixed output is not
+/// [`COMMIT_DIGEST_LEN`] octets.
+pub fn commit_digest(commit: &Multisig, codec: Codec) -> Result<Multihash, Error> {
+    let mut builder = MultihashBuilder::new(codec)?;
+    builder.update(Vec::from(commit));
+    if matches!(codec, Codec::Blake3 | Codec::Shake128 | Codec::Shake256) {
+        builder.output_len(COMMIT_DIGEST_LEN);
+    }
+    let digest = builder.try_build()?;
+    check_commit_digest_length(&digest)?;
+    Ok(digest)
+}
+
+/// the length rule of the commit digest: every digest carries
+/// [`COMMIT_DIGEST_LEN`] octets
+fn check_commit_digest_length(digest: &Multihash) -> Result<(), VladError> {
+    let len = digest.as_ref().len();
+    if len != COMMIT_DIGEST_LEN {
+        return Err(VladError::CommitDigestLength(len));
+    }
+    Ok(())
+}
+
 /// the merkle-Lamport private-key codecs the `pqc` profile accepts
 ///
 /// The seven 384/512-bit hash rows the profile settles on: sha2-384,
@@ -123,8 +173,8 @@ const PQC_SIG_CODECS: [Codec; 7] = [
 /// [`VladError::KeyNotAllowed`] before any sign call consumes a leaf.
 ///
 /// The gate runs on the keys only. The decode stays permissive: a VLAD
-/// whose signature rides a codec the gate refuses keeps decoding, and the
-/// [`Vlad::validate`] check rejects it on the signature side.
+/// whose commit rides a codec the gate refuses keeps decoding, and the
+/// [`Vlad::check_commit`] check rejects the commit on the signature side.
 #[cfg(feature = "pqc")]
 fn pqc_key_gate(mk: &Multikey) -> Result<(), Error> {
     if !PQC_KEY_CODECS.contains(&mk.codec()) {
@@ -133,6 +183,21 @@ fn pqc_key_gate(mk: &Multikey) -> Result<(), Error> {
     let mv = ViewBuilder::new(mk).merkle_state().build()?;
     if mv.depth()? != 1 {
         return Err(VladError::KeyNotAllowed(mk.codec()).into());
+    }
+    Ok(())
+}
+
+/// the `pqc` signature gate of one combined identity commit
+///
+/// The commit must ride one of the [`PQC_SIG_CODECS`] rows at the depth
+/// attribute `1`, the Lamport² form. Another codec, or an allowed codec
+/// from a deeper tree, rejects with [`VladError::KeyNotAllowed`] carrying
+/// the signature codec.
+#[cfg(feature = "pqc")]
+fn pqc_commit_gate(commit: &Multisig) -> Result<(), Error> {
+    let sig_codec = commit.codec();
+    if !PQC_SIG_CODECS.contains(&sig_codec) || commit.depth() != Some(1) {
+        return Err(VladError::KeyNotAllowed(sig_codec).into());
     }
     Ok(())
 }
@@ -184,9 +249,9 @@ const fn is_stateful_key_codec(codec: Codec) -> bool {
 /// we generate)
 pub type EncodedVlad = BaseEncoded<Vlad, DetectedEncoder>;
 
-/// A verifiable long-lived address (VLAD) is a newtype over a combined Multisig whose message
-/// contains a multiproof container and whose signature is over that container signed
-/// by an ephemeral key pair.
+/// A verifiable long-lived address (VLAD) is the multiproof container it
+/// commits to and the digest of the combined identity commit over that
+/// container, signed by an ephemeral key pair.
 ///
 /// The message is the container the multiproof redesign defines: it opens
 /// with the `multiproof-evidence` sigil ([`CONTAINER_SIGIL`]), carries the
@@ -195,6 +260,14 @@ pub type EncodedVlad = BaseEncoded<Vlad, DetectedEncoder>;
 /// check reads the header fields only; the purpose, the family, the public
 /// values, and the transcript are the business of whoever produces the
 /// container and of the executor that runs it.
+///
+/// The commit digest is the multihash of the canonical bytes of the
+/// combined [`Multisig`] the ephemeral key signed over the message. The
+/// VLAD carries the digest, not the commit: a one-time Lamport signature
+/// runs to tens of kilobytes, and an identifier rides every entry, every
+/// peer id, and every record that names the log. The commit itself rides
+/// beside the genesis record it authenticates, and [`Vlad::check_commit`]
+/// binds the two: the commit hashes to the digest and embeds the message.
 ///
 /// The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are
 /// chosen because they are random and unique enough to be useful identifiers and are also a
@@ -206,101 +279,158 @@ pub type EncodedVlad = BaseEncoded<Vlad, DetectedEncoder>;
 /// links to the value the identifier is associated with.
 ///
 /// The solution is to realize that we only need a random identifier and a cryptographic commitment
-/// to a validation function to replace keys as identifiers. VLADs meet those requirements.
+/// to a validation function to replace keys as identifiers. VLADs meet those requirements: the
+/// digest of the signature is the random identifier, and the container is the commitment.
 #[derive(Clone, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Vlad(pub(crate) Multisig);
+pub struct Vlad {
+    /// the multiproof container the VLAD commits to
+    pub(crate) message: Vec<u8>,
+    /// the multihash digest of the canonical bytes of the combined commit
+    pub(crate) commit: Multihash,
+}
 
 impl Vlad {
-    /// Construct a `Vlad` from a combined `Multisig`.
+    /// Construct a `Vlad` from its container message and its commit digest.
     ///
-    /// The `Multisig` message must hold the multiproof container
-    /// and the signature must be over that container. Call
-    /// [`Vlad::validate`] after construction to enforce the
-    /// combined-signature and container-form invariants.
+    /// The message must hold the multiproof container and the digest must
+    /// be the [`commit_digest`] of the combined commit over it. Call
+    /// [`Vlad::validate`] after construction to enforce the container-form
+    /// and digest-length invariants, and [`Vlad::check_commit`] to bind a
+    /// commit to the VLAD.
     ///
-    /// This constructor is intended for callers that build a `Multisig`
-    /// directly (e.g. via a signing view) rather than through the
-    /// [`Builder`]. The [`Builder`] is the preferred path for most callers.
+    /// This constructor is intended for callers that hold the two parts
+    /// already, such as a decoder. [`Vlad::from_commit`] builds the VLAD of
+    /// a commit, and the [`Builder`] is the preferred path for most
+    /// callers.
     #[must_use]
-    pub const fn new(multisig: Multisig) -> Self {
-        Self(multisig)
+    pub fn new(message: &[u8], commit: Multihash) -> Self {
+        Self {
+            message: message.to_vec(),
+            commit,
+        }
     }
 
-    /// Validate that the inner Multisig is a combined signature with a valid
-    /// multiproof container form message.
+    /// The VLAD one combined identity commit mints, under the commit digest
+    /// codec `codec`
     ///
-    /// Null Vlads are exempt from validation (sentinel value).
-    ///
-    /// Under the `pqc` feature the validation adds the allowlist: the
-    /// signature the inner Multisig carries must be a merkle-Lamport
-    /// signature of one of the seven 384/512-bit hash rows
-    /// (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512,
-    /// shake256) whose depth attribute reads `1` — the Lamport² form.
-    /// Another signature codec rejects with [`VladError::KeyNotAllowed`]
-    /// carrying the offending codec, and a signature of an allowed codec
-    /// from a deeper tree rejects the same way. The decode keeps its
-    /// permissive rules: the wire form runs the structural checks only,
-    /// and `Vlad::verify` gates the keys through the same allowlist.
+    /// The message of the VLAD is the message the commit embeds, and the
+    /// digest is the [`commit_digest`] of the commit under `codec`. The
+    /// path validates the result, so the commit must be combined and its
+    /// message must carry the container form.
     ///
     /// # Errors
     ///
-    /// Returns [`VladError::NotCombined`] if the inner Multisig has an empty
-    /// message (detached signature). Returns [`VladError::ContainerForm`] if
-    /// the message is not the multiproof container form: the form check
-    /// rejects every message whose leading varuint is not the
-    /// multiproof-evidence sigil and whose second varuint is not the
-    /// container version tag `66`. Under the `pqc` feature, returns
-    /// [`VladError::KeyNotAllowed`] for a signature outside the allowlist
-    /// or of a depth other than `1`.
+    /// Returns [`VladError::NotCombined`] for a commit with an empty
+    /// message, the digest rejections of [`commit_digest`], and the
+    /// validation errors of [`Vlad::validate`].
+    pub fn from_commit(commit: &Multisig, codec: Codec) -> Result<Self, Error> {
+        if commit.message.is_empty() {
+            return Err(VladError::NotCombined.into());
+        }
+        let vlad = Self {
+            message: commit.message.clone(),
+            commit: commit_digest(commit, codec)?,
+        };
+        vlad.validate()?;
+        Ok(vlad)
+    }
+
+    /// Validate that the message carries the multiproof container form and
+    /// the commit digest carries [`COMMIT_DIGEST_LEN`] octets.
+    ///
+    /// Null Vlads are exempt from validation (sentinel value).
+    ///
+    /// The validation reads the VLAD alone. The commit the digest names
+    /// binds through [`Vlad::check_commit`], and under the `pqc` feature
+    /// that check adds the allowlist over the commit's signature codec.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VladError::ContainerForm`] if the message is not the
+    /// multiproof container form: the form check rejects every message
+    /// whose leading varuint is not the multiproof-evidence sigil and
+    /// whose second varuint is not the container version tag `66`, and
+    /// an empty message the same way. Returns
+    /// [`VladError::CommitDigestLength`] for a digest of another length
+    /// than [`COMMIT_DIGEST_LEN`].
     pub fn validate(&self) -> Result<(), Error> {
         self.check_structure()?;
-        // under the `pqc` feature the signature codec and its depth gate:
-        // the null sentinel stays exempt, the decode rejects nothing here
-        #[cfg(feature = "pqc")]
-        if !self.0.is_null() {
-            let sig_codec = self.0.codec();
-            if !PQC_SIG_CODECS.contains(&sig_codec) || self.0.depth() != Some(1) {
-                return Err(VladError::KeyNotAllowed(sig_codec).into());
-            }
-        }
         Ok(())
     }
 
     /// the structural rules the decode and the validation share: the null
-    /// sentinel, the combined signature, and the container form
-    ///
-    /// The decode runs these rules alone, so the wire form of a `pqc`
-    /// build stays permissive: a VLAD whose signature rides a codec the
-    /// `pqc` allowlist refuses still decodes. `Vlad::validate` runs these
-    /// rules and, under the `pqc` feature, the allowlist on top. The
-    /// builder's container-form check runs before any sign call the same
-    /// way.
+    /// sentinel, the container form, and the digest length
     pub(crate) fn check_structure(&self) -> Result<(), VladError> {
-        // null Multisig is a valid sentinel value
-        if self.0.is_null() {
+        // the null sentinel is a valid value
+        if self.is_null() {
             return Ok(());
         }
-        if self.0.message.is_empty() {
-            return Err(VladError::NotCombined);
-        }
         // validate the message is the multiproof container form
-        check_container_form(&self.0.message)
+        check_container_form(&self.message)?;
+        check_commit_digest_length(&self.commit)
     }
 
-    /// Verify a Vlad whose inner Multisig is a combined signature over the
-    /// multiproof container message.
+    /// Check that `commit` is the combined identity commit the VLAD names.
     ///
-    /// This checks that the signature in the inner Multisig is a valid
-    /// signature over the container bytes (the `message` field) made by the
-    /// given signing key. This proves the VLAD was created by someone who
+    /// The commit must embed the VLAD's message as its own, and its
+    /// canonical bytes must hash to the VLAD's commit digest under the
+    /// digest's own codec. A null VLAD rejects with [`VladError::Null`]:
+    /// the sentinel names no commit.
+    ///
+    /// Under the `pqc` feature the check adds the allowlist: the commit
+    /// must be a merkle-Lamport signature of one of the seven 384/512-bit
+    /// hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512,
+    /// blake3-512, shake256) whose depth attribute reads `1` — the
+    /// Lamport² form. Another signature codec rejects with
+    /// [`VladError::KeyNotAllowed`] carrying the offending codec, and a
+    /// signature of an allowed codec from a deeper tree rejects the same
+    /// way. The decode keeps its permissive rules: the wire form runs the
+    /// structural checks only.
+    ///
+    /// The check binds the commit to the VLAD and nothing more: it runs no
+    /// signature check, so a caller that holds the public key runs
+    /// [`Vlad::verify`], or the signature check of its own provider over
+    /// the commit, behind it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VladError::Null`] for the null VLAD, the validation
+    /// errors of [`Vlad::validate`], [`VladError::NotCombined`] for a
+    /// commit with an empty message, [`VladError::MessageMismatch`] for a
+    /// commit whose message is not the VLAD's, [`VladError::CommitMismatch`]
+    /// for a commit whose bytes hash to another digest, the multi-hash
+    /// rejection of a digest codec the build does not serve, and, under
+    /// the `pqc` feature, [`VladError::KeyNotAllowed`] for a commit outside
+    /// the allowlist.
+    pub fn check_commit(&self, commit: &Multisig) -> Result<(), Error> {
+        if self.is_null() {
+            return Err(VladError::Null.into());
+        }
+        self.validate()?;
+        if commit.message.is_empty() {
+            return Err(VladError::NotCombined.into());
+        }
+        if commit.message != self.message {
+            return Err(VladError::MessageMismatch.into());
+        }
+        #[cfg(feature = "pqc")]
+        pqc_commit_gate(commit)?;
+        let digest = commit_digest(commit, self.commit.codec())?;
+        if digest != self.commit {
+            return Err(VladError::CommitMismatch.into());
+        }
+        Ok(())
+    }
+
+    /// Verify that `commit` is the identity commit the VLAD names and that
+    /// its signature verifies over the container under `mk`.
+    ///
+    /// The path runs [`Vlad::check_commit`] first, then pins the algorithm:
+    /// the signature codec the commit carries must be the signature codec
+    /// [`multi_key::signature_codec`] reports for `mk`. A mismatch rejects
+    /// with [`VladError::CodecMismatch`] before any signature check. The
+    /// signature check then proves the VLAD was created by someone who
     /// held the private half of `mk`.
-    ///
-    /// The path validates the VLAD first, then pins the algorithm: the
-    /// signature codec the combined multisig carries must be the signature
-    /// codec [`multi_key::signature_codec`] reports for `mk`. A mismatch
-    /// rejects with [`VladError::CodecMismatch`] before any signature
-    /// check. A null VLAD rejects with [`VladError::Null`]: the sentinel
-    /// carries no signature to verify.
     ///
     /// Under the `pqc` feature the key gates through the allowlist: only
     /// the merkle-Lamport private keys of the seven 384/512-bit hash rows
@@ -309,31 +439,21 @@ impl Vlad {
     ///
     /// # Errors
     ///
-    /// Returns [`VladError::Null`] for the null VLAD sentinel and the
-    /// `validate` errors of [`Vlad::validate`] (the combined and
-    /// container-form checks, and the `pqc` signature allowlist) before the
-    /// key gates. Returns [`VladError::CodecMismatch`] when the signature
-    /// codec of the VLAD and the key disagree, and
+    /// Returns the errors of [`Vlad::check_commit`], then
     /// [`VladError::KeyNotAllowed`], under the `pqc` feature, when `mk`
-    /// carries a key codec the profile refuses. The multi-key and
-    /// multi-sig errors of the verification surface unchanged.
-    pub fn verify(&self, mk: &Multikey) -> Result<(), Error> {
-        // the null sentinel carries no signature: reject before anything
-        // else runs
-        if self.0.is_null() {
-            return Err(VladError::Null.into());
-        }
-        // validation runs before any signature check: the combined and
-        // container-form rules gate the multisig, and under the `pqc`
-        // feature the allowlist gates the signature codec and its depth
-        self.validate()?;
+    /// carries a key codec the profile refuses, and
+    /// [`VladError::CodecMismatch`] when the signature codec of the commit
+    /// and the key disagree. The multi-key and multi-sig errors of the
+    /// verification surface unchanged.
+    pub fn verify(&self, commit: &Multisig, mk: &Multikey) -> Result<(), Error> {
+        self.check_commit(commit)?;
         // under the `pqc` feature the key gates through the allowlist
         #[cfg(feature = "pqc")]
         pqc_key_gate(mk)?;
-        // the signature codec of the multisig must be the signature codec
+        // the signature codec of the commit must be the signature codec
         // the key can produce
         let key_codec = signature_codec(mk)?;
-        let sig_codec = self.0.codec();
+        let sig_codec = commit.codec();
         if sig_codec != key_codec {
             return Err(VladError::CodecMismatch {
                 signature: sig_codec,
@@ -342,18 +462,8 @@ impl Vlad {
             .into());
         }
         let vv = ViewBuilder::new(mk).verify().build()?;
-        vv.verify(&self.0, Some(&self.0.message))?;
+        vv.verify(commit, Some(&commit.message))?;
         Ok(())
-    }
-
-    /// Get a reference to the inner Multisig.
-    ///
-    /// The verifier needs this to access the raw signature bytes (stored in
-    /// `multisig().attributes` under `AttrId::SigData`) and the signing
-    /// codec.
-    #[must_use]
-    pub const fn multisig(&self) -> &Multisig {
-        &self.0
     }
 
     /// Get the multiproof container message.
@@ -363,12 +473,18 @@ impl Vlad {
     /// body behind the container header carries the purpose, the family,
     /// the public values, and the transcript the executor runs.
     ///
-    /// The returned slice is the `message` field of the inner combined
-    /// Multisig. For a non-null Vlad it is the multiproof
-    /// container the form check passed.
+    /// For a non-null Vlad it is the multiproof container the form check
+    /// passed, and the message the combined commit embeds.
     #[must_use]
     pub fn message(&self) -> &[u8] {
-        &self.0.message
+        &self.message
+    }
+
+    /// Get the commit digest: the multihash of the canonical bytes of the
+    /// combined identity commit.
+    #[must_use]
+    pub const fn commit(&self) -> &Multihash {
+        &self.commit
     }
 }
 
@@ -396,7 +512,10 @@ impl EncodingInfo for Vlad {
 
 impl Null for Vlad {
     fn null() -> Self {
-        Self(Multisig::null())
+        Self {
+            message: Vec::new(),
+            commit: Multihash::null(),
+        }
     }
 
     fn is_null(&self) -> bool {
@@ -406,8 +525,28 @@ impl Null for Vlad {
 
 impl fmt::Debug for Vlad {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?} - {:?}", SIGIL, self.0)
+        write!(
+            f,
+            "{:?} - {} message octets - {:?}",
+            SIGIL,
+            self.message.len(),
+            self.commit
+        )
     }
+}
+
+/// the VLAD and the combined identity commit one build mints
+///
+/// The VLAD carries the digest of the commit, and the commit is the
+/// combined multisig the VLAD names. A caller publishes the VLAD as the
+/// identifier and carries the commit beside the record that verifies it:
+/// [`Vlad::check_commit`] binds the two again at the verifier.
+#[derive(Clone, Debug)]
+pub struct Minted {
+    /// the VLAD: the container message and the commit digest
+    pub vlad: Vlad,
+    /// the combined identity commit the digest names
+    pub commit: Multisig,
 }
 
 /// Builder for constructing Vlad instances from a signing key and message bytes
@@ -415,7 +554,7 @@ impl fmt::Debug for Vlad {
 pub struct Builder {
     mk: Option<Multikey>,
     message: Option<Vec<u8>>,
-    base_encoding: Option<Base>,
+    commit_codec: Option<Codec>,
 }
 
 impl Builder {
@@ -433,22 +572,26 @@ impl Builder {
         self
     }
 
-    /// set the base encoding codec
+    /// set the codec of the commit digest
+    ///
+    /// The default is [`DEFAULT_COMMIT_CODEC`]. The codec must produce a
+    /// [`COMMIT_DIGEST_LEN`] octet digest: a 512-bit row, or an XOF row.
     #[must_use]
-    pub const fn with_base_encoding(mut self, base: Base) -> Self {
-        self.base_encoding = Some(base);
+    pub const fn with_commit_codec(mut self, codec: Codec) -> Self {
+        self.commit_codec = Some(codec);
         self
     }
 
-    /// build a base encoded vlad
-    pub fn try_build_encoded(&self) -> Result<EncodedVlad, Error> {
-        Ok(EncodedVlad::new(
-            self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
-            self.try_build()?,
-        ))
+    /// the staged inputs of one build, after the container-form check
+    fn staged(&self) -> Result<(&Multikey, &[u8], Codec), Error> {
+        let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
+        let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
+        // validate the message is the multiproof container form before signing
+        check_container_form(msg)?;
+        Ok((mk, msg, self.commit_codec.unwrap_or(DEFAULT_COMMIT_CODEC)))
     }
 
-    /// build the vlad
+    /// build the vlad and its commit
     ///
     /// The message must carry the multiproof container form: the
     /// container sigil and the container version tag.
@@ -466,23 +609,16 @@ impl Builder {
     /// rows reach the stateful rejection, every other key codec rejects
     /// with [`VladError::KeyNotAllowed`].
     ///
-    /// A build that would produce the null sentinel rejects with
-    /// [`VladError::Null`]: a signature over the container can never be
-    /// the sentinel, so the build rejects fail-closed if one arrives.
-    ///
     /// # Errors
     ///
     /// Returns [`VladError::MissingSigningKey`],
     /// [`VladError::MissingMessage`], and [`VladError::ContainerForm`]
     /// before the key checks, [`VladError::KeyNotAllowed`] under the `pqc`
-    /// feature, [`VladError::StatefulKey`] for a stateful key codec,
-    /// [`VladError::Null`] for a built sentinel, and the multi-key errors
+    /// feature, [`VladError::StatefulKey`] for a stateful key codec, the
+    /// digest rejections of [`commit_digest`], and the multi-key errors
     /// of the signing views.
-    pub fn try_build(&self) -> Result<Vlad, Error> {
-        let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
-        let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        // validate the message is the multiproof container form before signing
-        check_container_form(msg)?;
+    pub fn try_build(&self) -> Result<Minted, Error> {
+        let (mk, msg, codec) = self.staged()?;
         // under the `pqc` feature the allowlist gates the key before the
         // stateful rejection runs, so the error names the profile in force
         #[cfg(feature = "pqc")]
@@ -494,23 +630,19 @@ impl Builder {
         }
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
-        let ms = sv.sign(msg, true, None)?;
-        let vlad = Vlad(ms);
-        // the builder never returns the null sentinel
-        if vlad.is_null() {
-            return Err(VladError::Null.into());
-        }
-        Ok(vlad)
+        let commit = sv.sign(msg, true, None)?;
+        let vlad = Vlad::from_commit(&commit, codec)?;
+        Ok(Minted { vlad, commit })
     }
 
-    /// build the vlad with a stateful signing key, returning the vlad AND the
-    /// advanced key state
+    /// build the vlad and its commit with a stateful signing key, returning
+    /// them AND the advanced key state
     ///
     /// Stateful signature schemes (merkle-tree Lamport, XMSS) consume a
     /// one-time slot per signature. The caller MUST persist the returned
     /// advanced key so the consumed slot is never reused. The advanced key
-    /// verifies the vlad just like the original key (the tree root does not
-    /// change when the state advances).
+    /// verifies the commit just like the original key (the tree root does
+    /// not change when the state advances).
     ///
     /// The stateless sign path [`try_build`](Self::try_build) rejects a
     /// stateful key codec with [`VladError::StatefulKey`]; this is the
@@ -520,53 +652,27 @@ impl Builder {
     /// tree sign a vlad, and another key codec rejects with
     /// [`VladError::KeyNotAllowed`].
     ///
-    /// A build that would produce the null sentinel rejects with
-    /// [`VladError::Null`]: a signature over the container can never be
-    /// the sentinel, so the build rejects fail-closed if one arrives.
-    ///
     /// # Errors
     ///
     /// Returns [`VladError::MissingSigningKey`],
     /// [`VladError::MissingMessage`], and [`VladError::ContainerForm`]
     /// before any sign call, [`VladError::KeyNotAllowed`] under the `pqc`
-    /// feature, [`VladError::Null`] for a built sentinel, and the
+    /// feature, the digest rejections of [`commit_digest`], and the
     /// multi-key errors of the merkle state and signing views.
     ///
     /// Stateless keys return an error through their signing view: use
     /// [`try_build`](Self::try_build).
-    pub fn try_build_advance(&self) -> Result<(Vlad, Multikey), Error> {
-        let mk = self.mk.as_ref().ok_or(VladError::MissingSigningKey)?;
-        let msg = self.message.as_ref().ok_or(VladError::MissingMessage)?;
-        // validate the message is the multiproof container form before signing
-        check_container_form(msg)?;
+    pub fn try_build_advance(&self) -> Result<(Minted, Multikey), Error> {
+        let (mk, msg, codec) = self.staged()?;
         // under the `pqc` feature the allowlist gates the key and its tree
         // depth before any leaf is consumed
         #[cfg(feature = "pqc")]
         pqc_key_gate(mk)?;
         let sv = ViewBuilder::new(mk).sign().build()?;
         // combined=true: message is stored inside the Multisig
-        let (ms, advanced) = sv.sign_advance(msg, true, None)?;
-        let vlad = Vlad(ms);
-        // the builder never returns the null sentinel
-        if vlad.is_null() {
-            return Err(VladError::Null.into());
-        }
-        Ok((vlad, advanced))
-    }
-
-    /// build a base encoded vlad with a stateful signing key, returning the
-    /// encoded vlad AND the advanced key state
-    ///
-    /// See [`try_build_advance`](Self::try_build_advance).
-    pub fn try_build_advance_encoded(&self) -> Result<(EncodedVlad, Multikey), Error> {
-        let (vlad, advanced) = self.try_build_advance()?;
-        Ok((
-            EncodedVlad::new(
-                self.base_encoding.unwrap_or_else(Vlad::preferred_encoding),
-                vlad,
-            ),
-            advanced,
-        ))
+        let (commit, advanced) = sv.sign_advance(msg, true, None)?;
+        let vlad = Vlad::from_commit(&commit, codec)?;
+        Ok((Minted { vlad, commit }, advanced))
     }
 }
 
@@ -574,10 +680,10 @@ impl Builder {
 ///
 /// The ceremony mints the genesis signature pair the container-era genesis
 /// records: leaf 0 signs the canonical genesis container bytes as
-/// the combined identity commit — the returned [`Vlad`] — and leaf 1 signs
-/// the detached genesis authorization message the genesis transcript
-/// checks. The combined multisig is admissible only as the
-/// container-internal identity commit; the authorization signature of
+/// the combined identity commit — whose digest the returned [`Vlad`]
+/// carries — and leaf 1 signs the detached genesis authorization message
+/// the genesis transcript checks. The combined multisig is admissible only
+/// as the identity commit the VLAD names; the authorization signature of
 /// leaf 1 leaves the ceremony detached, so it never embeds a message.
 ///
 /// Both messages gate through the container-form check before any signing
@@ -595,6 +701,9 @@ impl Builder {
 /// pool. It re-checks the advanced state before leaf 1, so a pool that
 /// spent its last leaf rejects with [`VladError::PoolExhausted`].
 ///
+/// The commit digest of the VLAD rides `commit_codec`, which must produce
+/// a [`COMMIT_DIGEST_LEN`] octet digest.
+///
 /// The destruction duty: the ceremony consumes both leaves of the
 /// ephemeral key and drops the state after the second signature through
 /// the `Zeroizing` key-material flow, and it returns no key. The advanced
@@ -611,14 +720,16 @@ impl Builder {
 /// the `pqc` feature, [`VladError::LeafBelowHighWater`] for a key whose
 /// next index is above zero,
 /// [`VladError::PoolNotTwoLeaves`] for a key whose pool does not hold
-/// exactly two leaves, and [`VladError::PoolExhausted`] for a pool that
-/// holds no leaf for the detached leaf-1 signature, plus the multi-key
-/// errors of the merkle state and signing views.
+/// exactly two leaves, [`VladError::PoolExhausted`] for a pool that
+/// holds no leaf for the detached leaf-1 signature, the digest
+/// rejections of [`commit_digest`], plus the multi-key errors of the
+/// merkle state and signing views.
 pub fn try_build_genesis_ceremony(
     mk: &Multikey,
     container_message: &[u8],
     leaf_1_message: &[u8],
-) -> Result<(Vlad, Multisig), Error> {
+    commit_codec: Codec,
+) -> Result<(Minted, Multisig), Error> {
     // both leaves' messages gate through the container form before any
     // signing state runs
     check_container_form(container_message)?;
@@ -640,13 +751,12 @@ pub fn try_build_genesis_ceremony(
         return Err(VladError::PoolNotTwoLeaves.into());
     }
 
-    // leaf 0: the combined identity commit over the container bytes
+    // leaf 0: the combined identity commit over the container bytes, whose
+    // digest the VLAD carries. The mint pins the combined commit: a leaf-0
+    // multisig without a message rejects like a decoded one
     let leaf_0_view = ViewBuilder::new(mk).sign().build()?;
-    let (leaf_0, advanced) = leaf_0_view.sign_advance(container_message, true, None)?;
-    let vlad = Vlad::new(leaf_0);
-    // the mint pins the combined commit: a leaf-0 multisig without a
-    // message rejects like a decoded one
-    vlad.validate()?;
+    let (commit, advanced) = leaf_0_view.sign_advance(container_message, true, None)?;
+    let vlad = Vlad::from_commit(&commit, commit_codec)?;
 
     // the leaf-1 slot must still hold a signature
     ensure_leaf_available(&advanced)?;
@@ -660,7 +770,7 @@ pub fn try_build_genesis_ceremony(
     // persisted.
     drop(spent);
 
-    Ok((vlad, leaf_1))
+    Ok((Minted { vlad, commit }, leaf_1))
 }
 
 /// the leaf-availability check the ceremony runs before the second
@@ -728,16 +838,21 @@ mod tests {
         u64::from(Codec::Vlad).encode_into()
     }
 
-    /// Helper: a message that stops after the sigil varuint, with no version
-    /// tag varuint behind it
-    fn test_sigil_only_message() -> Vec<u8> {
-        u64::from(Codec::Vlad).encode_into()
-    }
-
     /// Helper: a leading varuint no codec names, so the container-form check
     /// cannot read a sigil from it
     fn test_unknown_leading_varuint() -> Vec<u8> {
         vec![0xfau8, 0xf9, 0xf8, 0xf7, 0x00]
+    }
+
+    /// Helper: the stateless build of the fixed test key over the test
+    /// container
+    #[cfg(not(feature = "pqc"))]
+    fn test_minted() -> Minted {
+        Builder::default()
+            .with_signing_key(&test_signing_key())
+            .with_message(&test_container_message())
+            .try_build()
+            .unwrap()
     }
 
     #[test]
@@ -765,60 +880,40 @@ mod tests {
     fn test_the_wire_vector_of_the_fixed_test_key() {
         // the fixed test key signs deterministically, so the fixed
         // container message gives one stable wire vector: the Vlad sigil
-        // varuint `87 24`, then the combined multisig — the multisig sigil
-        // varuint `b9 24`, the attribute frame, the container message
-        // `81 80 c1 06 42 0a 0b 0c`, and the 64-byte signature — ride
-        // behind it
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
+        // varuint `87 24`, the length-prefixed container message
+        // `08 81 80 c1 06 42 0a 0b 0c`, and the multihash of the commit —
+        // the BLAKE3 codec varuint `1e`, the 64-octet length `40`, and
+        // the digest — ride behind it
+        let Minted { vlad, commit } = test_minted();
 
         let bytes: Vec<u8> = vlad.clone().into();
-        let expected = vec![
-            0x87u8, 0x24, 0xb9, 0x24, 0x83, 0xa6, 0xc0, 0x06, 0x08, 0x81, 0x80, 0xc1, 0x06, 0x42,
-            0x0a, 0x0b, 0x0c, 0x01, 0x00, 0x40, 0x64, 0x95, 0x01, 0x05, 0xb0, 0xe8, 0x24, 0x9b,
-            0x93, 0x1e, 0x4f, 0xc4, 0x79, 0x0e, 0x20, 0x02, 0xd0, 0x10, 0x9d, 0xcf, 0x9b, 0x43,
-            0xbb, 0xce, 0xae, 0x9e, 0xe8, 0x84, 0x9a, 0xcf, 0xe1, 0xe3, 0x59, 0x75, 0xc8, 0xd7,
-            0x09, 0x51, 0x5b, 0x11, 0x34, 0xbf, 0xa7, 0xc0, 0xa5, 0x83, 0x69, 0x5c, 0xa3, 0xa0,
-            0xc2, 0x92, 0x46, 0x1e, 0xd3, 0xa5, 0xec, 0x15, 0x56, 0x4c, 0x94, 0xbb, 0xb4, 0x07,
-        ];
-        assert_eq!(bytes, expected);
+        assert_eq!(
+            &bytes[..11],
+            &[
+                0x87u8, 0x24, 0x08, 0x81, 0x80, 0xc1, 0x06, 0x42, 0x0a, 0x0b, 0x0c
+            ]
+        );
+        assert_eq!(&bytes[11..13], &[0x1eu8, 0x40]);
+        assert_eq!(bytes.len(), 13 + COMMIT_DIGEST_LEN);
+        // the digest is the BLAKE3-64 of the canonical commit bytes
+        let digest = commit_digest(&commit, Codec::Blake3).unwrap();
+        assert_eq!(&bytes[13..], digest.as_ref());
+        assert_eq!(vlad.commit(), &digest);
         // the pinned vector decodes back to the same Vlad
-        assert_eq!(Vlad::try_from(expected.as_slice()).unwrap(), vlad,);
+        assert_eq!(Vlad::try_from(bytes.as_slice()).unwrap(), vlad);
     }
 
     #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_default() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
+        let Minted { vlad, .. } = test_minted();
         assert_eq!(Codec::Vlad, vlad.codec());
     }
 
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_binary_roundtrip() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
+        let Minted { vlad, .. } = test_minted();
         let v: Vec<u8> = vlad.clone().into();
         assert_eq!(vlad, Vlad::try_from(v.as_ref()).unwrap());
     }
@@ -826,15 +921,8 @@ mod tests {
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_encoded_roundtrip() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build_encoded()
-            .unwrap();
-
+        let Minted { vlad, .. } = test_minted();
+        let vlad = EncodedVlad::new(Vlad::preferred_encoding(), vlad);
         let s = vlad.to_string();
         assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
     }
@@ -842,23 +930,16 @@ mod tests {
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_encodings_roundtrip() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
+        let Minted { vlad, .. } = test_minted();
 
         // start at Identity so we skip it
         let itr: BaseIter = Base::Identity.into();
 
         for encoding in itr {
-            let vlad = Builder::default()
-                .with_signing_key(&mk)
-                .with_message(&msg)
-                .with_base_encoding(encoding)
-                .try_build_encoded()
-                .unwrap();
-
-            let s = vlad.to_string();
+            let encoded = EncodedVlad::new(encoding, vlad.clone());
+            let s = encoded.to_string();
             println!("{}: ({}) {}", base_name(encoding), s.len(), s);
-            assert_eq!(vlad, EncodedVlad::try_from(s.as_str()).unwrap());
+            assert_eq!(encoded, EncodedVlad::try_from(s.as_str()).unwrap());
         }
     }
 
@@ -866,22 +947,15 @@ mod tests {
     #[test]
     fn test_signed_vlad() {
         let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .with_base_encoding(Base::Base32Z)
-            .try_build_encoded()
-            .unwrap();
+        let Minted { vlad, commit } = test_minted();
+        let encoded = EncodedVlad::new(Base::Base32Z, vlad.clone());
 
         // make sure the signature checks out
-        vlad.verify(&mk).unwrap();
-        let s = vlad.to_string();
+        vlad.verify(&commit, &mk).unwrap();
+        let s = encoded.to_string();
         let de = EncodedVlad::try_from(s.as_str()).unwrap();
-        assert_eq!(vlad, de);
+        assert_eq!(encoded, de);
         assert_eq!(Base::Base32Z, de.encoding());
-        let vlad = vlad.to_inner();
         let v: Vec<u8> = vlad.clone().into();
         assert_eq!(vlad, Vlad::try_from(v.as_ref()).unwrap());
     }
@@ -889,14 +963,7 @@ mod tests {
     #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_verify_wrong_key() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
+        let Minted { vlad, commit } = test_minted();
 
         // a different key of the same form over the same message verifies
         // with an error. The second key is the test key with one byte of
@@ -906,61 +973,123 @@ mod tests {
         let wrong_key = EncodedMultikey::try_from(wrong_key_str)
             .expect("the wrong key string must parse")
             .to_inner();
-        assert!(vlad.verify(&wrong_key).is_err());
+        assert!(vlad.verify(&commit, &wrong_key).is_err());
     }
 
     #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_message_accessor() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
-        assert_eq!(vlad.message(), msg.as_slice());
+        let Minted { vlad, commit } = test_minted();
+        assert_eq!(vlad.message(), test_container_message().as_slice());
+        // the commit embeds the same message
+        assert_eq!(commit.message, test_container_message());
     }
 
     #[cfg(not(feature = "pqc"))]
     #[test]
-    fn test_multisig_accessor() {
+    fn test_check_commit_binds_the_commit() {
         let mk = test_signing_key();
-        let msg = test_container_message();
+        let Minted { vlad, commit } = test_minted();
+        vlad.check_commit(&commit).unwrap();
 
-        let vlad = Builder::default()
+        // a commit over another message rejects on the message
+        let other = Builder::default()
             .with_signing_key(&mk)
-            .with_message(&msg)
+            .with_message(&container(&[0x0d]))
             .try_build()
             .unwrap();
+        assert!(matches!(
+            vlad.check_commit(&other.commit),
+            Err(Error::Vlad(VladError::MessageMismatch))
+        ));
 
-        // inner multisig should be combined (non-empty message)
-        assert_ne!(vlad.multisig().message, Vec::<u8>::new());
+        // a commit over the same message under another key hashes to
+        // another digest and rejects on the digest
+        let wrong_key_str = "fba2480260874657374206b657901012065e58adf88f85cbec6a0448a0803f9d28cf9231a7141be413f83cf6aa883cd04";
+        let wrong_key = EncodedMultikey::try_from(wrong_key_str).unwrap().to_inner();
+        let forged = Builder::default()
+            .with_signing_key(&wrong_key)
+            .with_message(&test_container_message())
+            .try_build()
+            .unwrap();
+        assert!(matches!(
+            vlad.check_commit(&forged.commit),
+            Err(Error::Vlad(VladError::CommitMismatch))
+        ));
+        assert!(matches!(
+            vlad.verify(&forged.commit, &wrong_key),
+            Err(Error::Vlad(VladError::CommitMismatch))
+        ));
+
+        // a detached signature is no commit
+        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
+        let detached = sv.sign(&test_container_message(), false, None).unwrap();
+        assert!(matches!(
+            vlad.check_commit(&detached),
+            Err(Error::Vlad(VladError::NotCombined))
+        ));
+
+        // the null sentinel names no commit
+        assert!(matches!(
+            Vlad::null().check_commit(&commit),
+            Err(Error::Vlad(VladError::Null))
+        ));
+    }
+
+    #[cfg(not(feature = "pqc"))]
+    #[test]
+    fn test_from_commit_mints_the_same_vlad() {
+        let Minted { vlad, commit } = test_minted();
+        let rebuilt = Vlad::from_commit(&commit, Codec::Blake3).unwrap();
+        assert_eq!(rebuilt, vlad);
+
+        // another digest codec names another VLAD over the same commit,
+        // and the commit binds to both
+        let sha = Vlad::from_commit(&commit, Codec::Sha2512).unwrap();
+        assert_ne!(sha, vlad);
+        assert_eq!(sha.commit().codec(), Codec::Sha2512);
+        sha.check_commit(&commit).unwrap();
+
+        // a 256-bit row cannot carry the 64-octet digest
+        assert!(matches!(
+            Vlad::from_commit(&commit, Codec::Sha2256),
+            Err(Error::Vlad(VladError::CommitDigestLength(32)))
+        ));
+    }
+
+    /// Helper: one 32-octet digest, the wire of a sha2-256 multihash
+    /// over fixed bytes. The `pqc` multi-hash build serves no 256-bit
+    /// builder, so the helper decodes the wire form instead.
+    fn short_digest() -> Multihash {
+        let mut wire = vec![0x12u8, 0x20];
+        wire.extend_from_slice(&[0x55; 32]);
+        Multihash::try_decode_from(&wire).unwrap().0
+    }
+
+    #[test]
+    fn test_validate_rejects_a_short_digest() {
+        let short = short_digest();
+        let vlad = Vlad::new(&test_container_message(), short);
+        assert!(matches!(
+            vlad.validate(),
+            Err(Error::Vlad(VladError::CommitDigestLength(32)))
+        ));
     }
 
     #[test]
     fn test_null() {
         let v1 = Vlad::null();
         assert!(v1.is_null());
-        // Multisig::null() == Multisig::default(), so Vlad::null() == Vlad::default()
         let v2 = Vlad::default();
         assert_eq!(v1, v2);
         assert!(v2.is_null());
+        v1.validate().unwrap();
     }
 
     #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
     #[test]
     fn test_equality() {
-        let mk = test_signing_key();
-        let msg = test_container_message();
-
-        let vlad1 = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
+        let Minted { vlad: vlad1, .. } = test_minted();
 
         // roundtrip through bytes
         let v: Vec<u8> = vlad1.clone().into();
@@ -1047,18 +1176,6 @@ mod tests {
     }
 
     #[test]
-    fn test_builder_rejects_a_sigil_only_message() {
-        let mk = test_signing_key();
-
-        // the sigil check passes but no version tag varuint follows it
-        let result = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&test_sigil_only_message())
-            .try_build();
-        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
-    }
-
-    #[test]
     fn test_builder_rejects_an_unknown_leading_varuint() {
         let mk = test_signing_key();
 
@@ -1093,94 +1210,88 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
+    #[cfg(not(feature = "pqc"))]
     #[test]
-    fn test_decode_rejects_detached_multisig() {
+    fn test_builder_rejects_a_256_bit_commit_codec() {
         let mk = test_signing_key();
-        let msg = test_container_message();
-        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=false to create a detached signature
-        let ms = sv.sign(&msg, false, None).unwrap();
-        // manually construct a Vlad with a detached Multisig and try to serialize/decode
-        let mut v = Vec::default();
-        let sigil_bytes: Vec<u8> = SIGIL.into();
-        v.extend_from_slice(&sigil_bytes);
-        let ms_bytes: Vec<u8> = ms.into();
-        v.extend_from_slice(&ms_bytes);
-        let result = Vlad::try_from(v.as_slice());
-        assert!(result.is_err());
+        let result = Builder::default()
+            .with_signing_key(&mk)
+            .with_message(&test_container_message())
+            .with_commit_codec(Codec::Sha2256)
+            .try_build();
+        assert!(matches!(
+            result,
+            Err(Error::Vlad(VladError::CommitDigestLength(32)))
+        ));
     }
 
-    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
+    /// Helper: the wire of one VLAD over `message` and `digest`
+    #[cfg(feature = "multiformats")]
+    fn hand_wire(message: &[u8], digest: &Multihash) -> Vec<u8> {
+        let mut v: Vec<u8> = SIGIL.into();
+        v.extend_from_slice(&multi_util::Varbytes::new(message.to_vec()).encode_into());
+        v.extend_from_slice(&Vec::from(digest));
+        v
+    }
+
+    /// Helper: one 64-octet digest over fixed bytes
+    #[cfg(feature = "multiformats")]
+    fn test_digest() -> Multihash {
+        let mut builder = MultihashBuilder::new(Codec::Sha2512).unwrap();
+        builder.update(b"digest");
+        builder.try_build().unwrap()
+    }
+
+    #[cfg(feature = "multiformats")]
+    #[test]
+    fn test_decode_rejects_an_empty_message() {
+        let result = Vlad::try_from(hand_wire(&[], &test_digest()).as_slice());
+        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    }
+
+    #[cfg(feature = "multiformats")]
     #[test]
     fn test_decode_rejects_a_non_container_message() {
-        let mk = test_signing_key();
-        let bad_msg = b"not a multiproof container at all!";
-        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but a non-container message
-        let ms = sv.sign(bad_msg.as_slice(), true, None).unwrap();
-        let mut v = Vec::default();
-        let sigil_bytes: Vec<u8> = SIGIL.into();
-        v.extend_from_slice(&sigil_bytes);
-        let ms_bytes: Vec<u8> = ms.into();
-        v.extend_from_slice(&ms_bytes);
-        let result = Vlad::try_from(v.as_slice());
-        assert!(result.is_err());
-    }
-
-    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
-    #[test]
-    fn test_decode_rejects_version_65() {
-        let mk = test_signing_key();
-        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but a retired container version
-        let ms = sv
-            .sign(&test_wrong_version_message(65), true, None)
-            .unwrap();
-        let mut v = Vec::default();
-        let sigil_bytes: Vec<u8> = SIGIL.into();
-        v.extend_from_slice(&sigil_bytes);
-        let ms_bytes: Vec<u8> = ms.into();
-        v.extend_from_slice(&ms_bytes);
-        let result = Vlad::try_from(v.as_slice());
+        let result = Vlad::try_from(
+            hand_wire(b"not a multiproof container at all!", &test_digest()).as_slice(),
+        );
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
-    #[cfg(all(feature = "multiformats", not(feature = "pqc")))]
+    #[cfg(feature = "multiformats")]
     #[test]
-    fn test_decode_rejects_version_67() {
-        let mk = test_signing_key();
-        let sv = ViewBuilder::new(&mk).sign().build().unwrap();
-        // sign with combined=true but an undefined container version
-        let ms = sv
-            .sign(&test_wrong_version_message(67), true, None)
-            .unwrap();
-        let mut v = Vec::default();
-        let sigil_bytes: Vec<u8> = SIGIL.into();
-        v.extend_from_slice(&sigil_bytes);
-        let ms_bytes: Vec<u8> = ms.into();
-        v.extend_from_slice(&ms_bytes);
-        let result = Vlad::try_from(v.as_slice());
-        assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+    fn test_decode_rejects_retired_and_unknown_versions() {
+        for version in [65, 67] {
+            let result = Vlad::try_from(
+                hand_wire(&test_wrong_version_message(version), &test_digest()).as_slice(),
+            );
+            assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
+        }
+    }
+
+    #[cfg(feature = "multiformats")]
+    #[test]
+    fn test_decode_rejects_a_short_digest() {
+        let short = short_digest();
+        let result = Vlad::try_from(hand_wire(&test_container_message(), &short).as_slice());
+        assert!(matches!(
+            result,
+            Err(Error::Vlad(VladError::CommitDigestLength(32)))
+        ));
     }
 
     /// Demonstrate the plog verification flow usage pattern:
     /// extract the multiproof container from the Vlad, verify it
-    /// carries the container form, and verify the Vlad signature against the
-    /// signing key.
+    /// carries the container form, bind the commit, and verify the commit
+    /// signature against the signing key.
     #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_plog_verification_flow() {
         let mk = test_signing_key();
         let msg = test_container_message();
+        let Minted { vlad, commit } = test_minted();
 
-        let vlad = Builder::default()
-            .with_signing_key(&mk)
-            .with_message(&msg)
-            .try_build()
-            .unwrap();
-
-        // 1. validate the Vlad structure (combined sig + container message)
+        // 1. validate the Vlad structure (container message + digest)
         vlad.validate().unwrap();
 
         // 2. extract the multiproof container
@@ -1191,9 +1302,11 @@ mod tests {
         // 3. the plog would seed its first lock from vlad.message() (the
         //    lock mounting happens in provenance-log, not here)
 
-        // 4. verify the Vlad signature over the container against the
+        // 4. bind the commit the genesis record carries to the Vlad, and
+        //    verify the commit signature over the container against the
         //    signing key
-        vlad.verify(&mk).unwrap();
+        vlad.check_commit(&commit).unwrap();
+        vlad.verify(&commit, &mk).unwrap();
 
         // 5. round-trip through bytes and re-verify; the round trip rides
         //    the multiformats byte form of the build
@@ -1203,7 +1316,7 @@ mod tests {
             let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
             assert_eq!(vlad, decoded);
             decoded.validate().unwrap();
-            decoded.verify(&mk).unwrap();
+            decoded.verify(&commit, &mk).unwrap();
         }
 
         // 6. the container producer's body rides behind the five-octet
@@ -1226,7 +1339,7 @@ mod tests {
         .unwrap();
         let msg = test_container_message();
 
-        let (vlad, advanced) = Builder::default()
+        let (Minted { vlad, commit }, advanced) = Builder::default()
             .with_signing_key(&mk)
             .with_message(&msg)
             .try_build_advance()
@@ -1236,13 +1349,12 @@ mod tests {
         vlad.validate().unwrap();
         assert_eq!(vlad.message(), msg.as_slice());
 
-        // the signature carries the depth attribute
-        let ms = vlad.multisig();
-        assert_eq!(ms.depth(), Some(1));
+        // the commit carries the depth attribute
+        assert_eq!(commit.depth(), Some(1));
 
         // both the original and the advanced key verify (same tree root)
-        vlad.verify(&mk).unwrap();
-        vlad.verify(&advanced).unwrap();
+        vlad.verify(&commit, &mk).unwrap();
+        vlad.verify(&commit, &advanced).unwrap();
 
         // round-trip through bytes and re-verify with the advanced key;
         // the round trip rides the multiformats byte form of the build
@@ -1252,7 +1364,7 @@ mod tests {
             let decoded = Vlad::try_from(bytes.as_ref()).unwrap();
             assert_eq!(vlad, decoded);
             decoded.validate().unwrap();
-            decoded.verify(&advanced).unwrap();
+            decoded.verify(&commit, &advanced).unwrap();
         }
 
         // the advanced key consumed leaf 0 of the 2-leaf tree
@@ -1278,7 +1390,7 @@ mod tests {
         let msg = test_container_message();
 
         // leaf 0 signs the vlad
-        let (_vlad, advanced) = Builder::default()
+        let (_minted, advanced) = Builder::default()
             .with_signing_key(&mk)
             .with_message(&msg)
             .try_build_advance()
@@ -1351,21 +1463,32 @@ mod tests {
         container(&[0x11, 0x22, 0x33])
     }
 
+    /// Helper: the ceremony over the test messages under the default
+    /// commit codec
+    #[cfg(not(feature = "pqc"))]
+    fn ceremony(
+        mk: &Multikey,
+        container_message: &[u8],
+        leaf_1_message: &[u8],
+    ) -> Result<(Minted, Multisig), Error> {
+        try_build_genesis_ceremony(mk, container_message, leaf_1_message, DEFAULT_COMMIT_CODEC)
+    }
+
     #[cfg(not(feature = "pqc"))]
     #[test]
     fn test_genesis_ceremony_round_trip() {
         let mk = ephemeral_depth_1_key();
 
-        let (vlad, leaf_1) =
-            try_build_genesis_ceremony(&mk, &test_container_message(), &test_leaf_1_message())
-                .unwrap();
+        let (Minted { vlad, commit }, leaf_1) =
+            ceremony(&mk, &test_container_message(), &test_leaf_1_message()).unwrap();
 
-        // leaf 0: the combined identity commit carries the container form
-        // and verifies against the ephemeral key
+        // leaf 0: the combined identity commit carries the container form,
+        // binds to the VLAD, and verifies against the ephemeral key
         assert_eq!(&vlad.message()[..5], &test_container_header()[..]);
         vlad.validate().unwrap();
-        vlad.verify(&mk).unwrap();
-        assert_eq!(vlad.multisig().depth(), Some(1));
+        vlad.check_commit(&commit).unwrap();
+        vlad.verify(&commit, &mk).unwrap();
+        assert_eq!(commit.depth(), Some(1));
 
         // leaf 1: the detached genesis authorization signature verifies
         // against the same key — the tree root is unchanged — and carries
@@ -1385,14 +1508,10 @@ mod tests {
         // signing state runs, so a message that misses the form rejects on
         // leaf 0's message and on leaf 1's message alike, and the key stays
         // at leaf 0 after both rejections
-        let result = try_build_genesis_ceremony(
-            &mk,
-            &test_wrong_version_message(65),
-            &test_leaf_1_message(),
-        );
+        let result = ceremony(&mk, &test_wrong_version_message(65), &test_leaf_1_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
-        let result = try_build_genesis_ceremony(
+        let result = ceremony(
             &mk,
             &test_container_message(),
             &test_wrong_version_message(65),
@@ -1406,19 +1525,11 @@ mod tests {
         let mk = ephemeral_depth_1_key();
 
         // the retired container version rejects
-        let result = try_build_genesis_ceremony(
-            &mk,
-            &test_wrong_version_message(65),
-            &test_leaf_1_message(),
-        );
+        let result = ceremony(&mk, &test_wrong_version_message(65), &test_leaf_1_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
 
         // an undefined container version rejects
-        let result = try_build_genesis_ceremony(
-            &mk,
-            &test_wrong_version_message(67),
-            &test_leaf_1_message(),
-        );
+        let result = ceremony(&mk, &test_wrong_version_message(67), &test_leaf_1_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
@@ -1427,8 +1538,7 @@ mod tests {
     fn test_genesis_ceremony_rejects_a_non_container_message() {
         let mk = ephemeral_depth_1_key();
 
-        let result =
-            try_build_genesis_ceremony(&mk, b"not a multiproof container", &test_leaf_1_message());
+        let result = ceremony(&mk, b"not a multiproof container", &test_leaf_1_message());
         assert!(matches!(result, Err(Error::Vlad(VladError::ContainerForm))));
     }
 
@@ -1448,11 +1558,7 @@ mod tests {
 
         // the ceremony over the advanced state starts at the state's next
         // index: the leaf 0 it wants sits below the high-water mark
-        let result = try_build_genesis_ceremony(
-            &advanced,
-            &test_container_message(),
-            &test_leaf_1_message(),
-        );
+        let result = ceremony(&advanced, &test_container_message(), &test_leaf_1_message());
         assert!(matches!(
             result,
             Err(Error::Vlad(VladError::LeafBelowHighWater))
@@ -1475,8 +1581,7 @@ mod tests {
         // a pool of four leaves is not the two-leaf pool the ceremony
         // spends: the preflight rejects before any signature, and the pool
         // still starts at leaf 0 with every leaf unspent
-        let result =
-            try_build_genesis_ceremony(&mk, &test_container_message(), &test_leaf_1_message());
+        let result = ceremony(&mk, &test_container_message(), &test_leaf_1_message());
         assert!(matches!(
             result,
             Err(Error::Vlad(VladError::PoolNotTwoLeaves))
@@ -1512,7 +1617,7 @@ mod tests {
         assert_eq!(mv.remaining_signatures().unwrap(), 0);
         let result = ensure_leaf_available(&terminal_state_key);
         assert!(matches!(result, Err(Error::Vlad(VladError::PoolExhausted))));
-        let result = try_build_genesis_ceremony(
+        let result = ceremony(
             &terminal_state_key,
             &test_container_message(),
             &test_leaf_1_message(),
@@ -1532,10 +1637,9 @@ mod tests {
         // below pins the shape of the same drop path: the key material a
         // Multikey wraps in Zeroizing zeroes explicitly.
         let mk = ephemeral_depth_1_key();
-        let (vlad, leaf_1) =
-            try_build_genesis_ceremony(&mk, &test_container_message(), &test_leaf_1_message())
-                .unwrap();
-        assert_eq!(vlad.multisig().depth(), Some(1));
+        let (Minted { commit, .. }, leaf_1) =
+            ceremony(&mk, &test_container_message(), &test_leaf_1_message()).unwrap();
+        assert_eq!(commit.depth(), Some(1));
         assert_eq!(leaf_1.depth(), Some(1));
 
         let mut material = ViewBuilder::new(&mk)
