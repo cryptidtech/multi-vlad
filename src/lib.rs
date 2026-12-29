@@ -133,6 +133,9 @@ pub use vlad::{
     try_build_genesis_ceremony,
 };
 
+/// The content identifier of a [`Vlad`]: the return type of [`Vlad::cid`]
+pub use multi_cid::Cid;
+
 /// The wire form and the serde traits of the crate
 pub mod serde;
 

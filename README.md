@@ -13,7 +13,7 @@ Verifiable Long-Lived Address (VLAD) implementation: a multiproof container and 
 
 A `Vlad` carries two fields. The message holds a multiproof container: the container opens with the `multiproof-evidence` sigil (`0xd04001`) and carries the container version tag `66` in its header. The header reads as the five octets `81 80 c1 06 42`, and the container body rides behind it unchanged. The commit digest is the 64-octet multihash of the canonical bytes of the combined `Multisig` an ephemeral key pair signed over the container. The `Vlad` validates that the message carries the container form and that the digest rides one codec of `COMMIT_DIGEST_CODECS` (BLAKE3, SHAKE256, SHA2-512, SHA3-512, BLAKE2b-512) at 64 octets — so a VLAD is canonical given its codec — and `Vlad::check_commit` binds a commit to the VLAD: the commit embeds the message and hashes to the digest. `Vlad::verify` takes the public key or the private key, because a published log carries the public key alone. The form check reads the container sigil and the version tag only; the purpose, the family, the public values, and the transcript are the business of whoever produces the container and of the executor that runs it.
 
-The commit rides beside the record that verifies it, not in the VLAD. A one-time Lamport signature runs to tens of kilobytes, and the VLAD is the identifier every log entry, peer id, and record names: a VLAD over the 148-octet genesis lock of provenance-log is 218 octets, and the 98 KiB commit rides in the genesis entry alone.
+The commit rides beside the record that verifies it, not in the VLAD. A one-time Lamport signature runs to tens of kilobytes, and the VLAD is the identifier every log entry, peer id, and record names: a VLAD over the 148-octet genesis lock of provenance-log is 218 octets, and the 98 KiB commit rides in the genesis entry alone. A later entry carries only the VLAD's content identifier: `Vlad::cid` mints the CIDv1 over the vlad sigil whose digest is the digest of the canonical VLAD bytes, and that CID is the lookup key that resolves the VLAD of the entry.
 
 The goal is to avoid the anti-pattern of using public keys as identifiers. Public keys are subject to compromise and rotation, so identifiers derived from key material become invalid when keys change. A `Vlad` replaces the public-key identifier with a random identifier (the digest of the signature) plus a cryptographic commitment to a validation function (the signed multiproof container).
 
@@ -44,6 +44,7 @@ This crate contains only the `Vlad` half of the former `bs-multicid` workspace c
 - Exact-slice decode: `TryFrom<&[u8]>` rejects bytes behind one VLAD with the `TrailingData` error of `multi-codec`; the `TryDecodeFrom` stream form keeps returning the rest.
 - Multibase encoding via `multi-base` and `multi-util`. `EncodedVlad` detects the encoding on decode and always encodes to `Base32Lower`.
 - `container()`: frames the container header the form check reads and appends the container body unchanged.
+- `Vlad::cid(Codec)`: the content identifier of the VLAD — the CIDv1 over the vlad sigil (`0x1207`) whose multihash digest is the digest of the canonical VLAD bytes under one codec of `COMMIT_DIGEST_CODECS` at 64 octets. A later entry of a published log carries the CID as the lookup key of the VLAD instead of the VLAD itself; the entry addresses of provenance-log ride the BLAKE3 digest, with SHA2-512 the digest codec of its `fips` builds. The CID rides the `multiformats` feature, and the crate re-exports `Cid`.
 - `try_build_genesis_ceremony`: the two-leaf genesis ceremony over one ephemeral key.
 - Serde integration under the `serde` feature. The `serde` feature enables `multiformats`. Human-readable formats give a struct with a `message` multibase string and a `commit` multihash, and binary formats give the multiformats bytes.
 
@@ -53,7 +54,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.11"
+multi-vlad = "0.12"
 ```
 
 MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `serde` feature enables `multiformats`, and the binary serde pass writes the multiformats wire.
@@ -135,8 +136,8 @@ and the seed it came from.
 |---|---|---|
 | `std` | yes | Standard library support, forwarded to the family dependencies. |
 | `serde` | yes | Enables plain serde serialization for `Vlad`. The feature enables `multiformats`. |
-| `multiformats` | yes | The multiformats wire form in `serde::multiformats`: the byte conversions of `Vlad` and `TryDecodeFrom`. |
-| `pqc` | no | The `pqc` profile of the multi-key and multi-sig families. `Vlad::validate`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 signatures of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or signature rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |
+| `multiformats` | yes | The multiformats wire form in `serde::multiformats`: the byte conversions of `Vlad` and `TryDecodeFrom`, and the `Vlad::cid` CID minter. |
+| `pqc` | no | The `pqc` profile of the multi-cid, multi-hash, multi-key, and multi-sig families. `Vlad::validate`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 signatures of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or signature rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |
 | `deprecated` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `legacy_chacha20_fallback` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `wasm` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |

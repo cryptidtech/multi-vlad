@@ -2,6 +2,8 @@
 use crate::{Error, VladError};
 use core::fmt;
 use multi_base::Base;
+#[cfg(feature = "multiformats")]
+use multi_cid::Cid;
 use multi_codec::Codec;
 use multi_hash::{Builder as MultihashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder, signature_codec};
@@ -719,6 +721,59 @@ impl Vlad {
     #[must_use]
     pub const fn commit(&self) -> &Multihash {
         &self.commit
+    }
+
+    /// The content identifier of the vlad: a `CIDv1` whose target codec is
+    /// the vlad sigil (0x1207) and whose multihash digest is the digest
+    /// of the canonical multiformats bytes of the vlad itself.
+    ///
+    /// The digest rides the entry-address rule the provenance-log entry
+    /// addresses follow: the multihash of the canonical bytes of the vlad
+    /// under `codec`, one of [`COMMIT_DIGEST_CODECS`], at the
+    /// [`COMMIT_DIGEST_LEN`] output — the fixed output of a 512-bit row,
+    /// or the 64-octet output of an XOF row. One commit and one codec of
+    /// the list name one vlad, and the CID the vlad mints addresses those
+    /// canonical bytes, so an entry, a peer id, or a record carries the
+    /// CID instead of the vlad the wire form rides.
+    ///
+    /// The method rides the `multiformats` feature: the canonical bytes
+    /// it digests are the multiformats wire form, whose encode lives in
+    /// [`crate::serde::multiformats`].
+    ///
+    /// The null vlad rejects with [`VladError::Null`]: the sentinel names
+    /// no vlad bytes to address.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VladError::Null`] for the null vlad,
+    /// [`VladError::CommitDigestCodec`] for a codec outside
+    /// [`COMMIT_DIGEST_CODECS`], the multi-hash rejection of a codec the
+    /// build does not serve and [`VladError::CommitDigestLength`] if a
+    /// build serves the digest under another length than
+    /// [`COMMIT_DIGEST_LEN`], and the multi-cid rejection of the CID
+    /// build.
+    #[cfg(feature = "multiformats")]
+    pub fn cid(&self, codec: Codec) -> Result<Cid, Error> {
+        // the null vlad names no vlad bytes to address
+        if self.is_null() {
+            return Err(VladError::Null.into());
+        }
+        // the digest of the canonical bytes rides the commit-digest rules
+        check_commit_digest_codec(codec)?;
+        let mut builder = MultihashBuilder::new(codec)?;
+        builder.update(Vec::from(self));
+        if matches!(codec, Codec::Blake3 | Codec::Shake256) {
+            builder.output_len(COMMIT_DIGEST_LEN);
+        }
+        let digest = builder.try_build()?;
+        check_commit_digest(&digest)?;
+        // the CID names the vlad: CIDv1 over the target codec of the
+        // vlad sigil
+        let cid = multi_cid::cid::Builder::new(Codec::Cidv1)
+            .with_target_codec(Codec::Vlad)
+            .with_hash(&digest)
+            .try_build()?;
+        Ok(cid)
     }
 }
 

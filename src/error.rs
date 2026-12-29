@@ -6,6 +6,9 @@ use multi_codec::Codec;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// A multicid error
+    #[error(transparent)]
+    Multicid(#[from] multi_cid::Error),
     /// A multicodec decoding error
     #[error(transparent)]
     Multicodec(#[from] multi_codec::Error),
@@ -208,6 +211,7 @@ impl Error {
     #[must_use]
     pub const fn kind(&self) -> &str {
         match self {
+            Self::Multicid(_) => "Multicid",
             Self::Multicodec(_) => "Multicodec",
             Self::Multihash(_) => "Multihash",
             Self::Multikey(_) => "Multikey",
@@ -227,6 +231,12 @@ mod tests {
     fn test_error_kind() {
         let err = Error::Vlad(VladError::MissingSigil);
         assert_eq!(err.kind(), "Vlad");
+    }
+
+    #[test]
+    fn test_multicid_error_kind() {
+        let err = Error::Multicid(multi_cid::Error::Cid(multi_cid::CidError::MissingHash));
+        assert_eq!(err.kind(), "Multicid");
     }
 
     #[test]

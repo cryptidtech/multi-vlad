@@ -5,9 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### 0.12.0 — the compact VLAD
+## [0.12.0] - 2026-12-28
 
 The identifier release. A VLAD carries the container message and the
 64-octet digest of the combined identity commit, not the commit. The
@@ -99,6 +97,33 @@ commit whose embedded message is not the VLAD's.
   the `Error` variants `Multihash` and `Multiutil`.
 - The `multi-hash` dependency (`blake2`, `blake3`, `sha2`, `sha3`, `shake`),
   already in the tree through multi-key.
+- `Vlad::cid(Codec)`: the content identifier of the VLAD, the CIDv1 the
+  entry addresses ride. The target codec is the vlad sigil (`0x1207`),
+  and the digest is the multihash of the canonical multiformats bytes of
+  the VLAD itself under one codec of `COMMIT_DIGEST_CODECS` at the
+  `COMMIT_DIGEST_LEN` output. The null VLAD rejects
+  (`VladError::Null`), a codec outside the set rejects
+  (`VladError::CommitDigestCodec`), and the multi-cid errors ride the
+  new `Error::Multicid` variant. The method rides the `multiformats`
+  feature and re-exports `Cid` at the crate root, and the KAT pins
+  carry the BLAKE3 and SHA2-512 entry addresses of the pinned KAT VLAD.
+- **The migration list of the downstream ports.** The genesis entry
+  carries the compact VLAD and its combined commit; a later entry
+  carries only the VLAD CID this release mints as the `/vlad` value,
+  and that CID is the lookup key that resolves the VLAD of the entry.
+  The entry addresses ride the BLAKE3 digest at 64 octets, with
+  SHA2-512 the digest codec of the `fips` builds.
+
+### Dependencies
+
+- Added `multi-cid` 0.8, so `Vlad::cid` mints the VLAD CID. The `std`,
+  `multiformats`, `serde`, and `pqc` features forward under the
+  matching multi-vlad features.
+- Raised the requirements `multi-key` 6.0 → 6.1 and `multi-sig` 5.0 →
+  5.0.1, and refreshed the lock to the latest family versions:
+  `multi-hash` 6.0.1, `multi-trait` 2.0.1, and `multi-util` 4.0.1. No
+  public API changes.
+
 ## [0.11.0] - 2026-12-25
 
 The security-audit release. The strict decode and the validation close
@@ -555,6 +580,12 @@ plumbing, and the dependency graph moves to the next-generation
 ### Changed
 
 - Updated dependencies: `multi-codec` 1.3 → 1.5, `multi-key` 1.2 → 2.0, `multi-sig` 1.3 → 1.4. No public API changes.
+
+## [0.2.1] - 2026-09-03
+
+### Changed
+
+- Bumped the crate version to 0.2.1. No public API or dependency changes.
 
 ## [0.2.0] - 2026-09-01
 
