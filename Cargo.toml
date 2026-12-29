@@ -15,6 +15,7 @@ categories = ["cryptography", "encoding"]
 default = ["std", "serde", "multiformats"]
 std = [
   "multi-base/std",
+  "multi-cid/std",
   "multi-codec/std",
   "multi-hash/std",
   "multi-key/std",
@@ -29,6 +30,7 @@ std = [
 # of the binary serde form, strict about trailing bytes. The code lives in
 # `serde::multiformats`.
 multiformats = [
+  "multi-cid/multiformats",
   "multi-codec/multiformats",
   "multi-hash/multiformats",
   "multi-key/multiformats",
@@ -39,12 +41,13 @@ multiformats = [
 # profile on, `Vlad::validate`, `Vlad::verify`, and the builder accept
 # only the merkle-Lamport keys and the depth-1 signatures of the
 # 384/512-bit hash rows, and the decode stays permissive.
-pqc = ["multi-hash/pqc", "multi-key/pqc", "multi-sig/pqc"]
+pqc = ["multi-cid/pqc", "multi-hash/pqc", "multi-key/pqc", "multi-sig/pqc"]
 # The serde traits of `Vlad`. The feature enables the one wire form, the
 # `multiformats` feature.
 serde = [
   "dep:serde",
   "multiformats",
+  "multi-cid/serde",
   "multi-codec/serde",
   "multi-hash/serde",
   "multi-key/serde",
@@ -58,6 +61,7 @@ wasm = []
 
 [dependencies]
 multi-base = { version = "2.0", default-features = false }
+multi-cid = { version = "0.8", default-features = false }
 multi-codec = { version = "5", default-features = false }
 multi-hash = { version = "6", default-features = false, features = [
   "blake2",
@@ -66,7 +70,7 @@ multi-hash = { version = "6", default-features = false, features = [
   "sha3",
   "shake",
 ] }
-multi-key = { version = "6", default-features = false, features = [
+multi-key = { version = "6.1", default-features = false, features = [
   "bcrypt",
   "bls12-381",
   "chacha20",
@@ -86,7 +90,7 @@ multi-key = { version = "6", default-features = false, features = [
   "threshold",
   "xmss",
 ] }
-multi-sig = { version = "5", default-features = false, features = [
+multi-sig = { version = "5.0.1", default-features = false, features = [
   "bls12-381",
   "chacha20",
   "lamport",

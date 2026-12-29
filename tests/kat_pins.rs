@@ -22,7 +22,7 @@ use multi_codec::Codec;
 use multi_key::{Builder as MkBuilder, Multikey};
 use multi_sig::Multisig;
 use multi_trait::TryDecodeFrom;
-use multi_vlad::Vlad;
+use multi_vlad::{Error, Vlad, VladError};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -37,6 +37,21 @@ const VLAD_PIN: &str = "8724b9249f3594018180c10642000006000113004cba24ef34000201
 /// the pinned compact VLAD the commit mints under BLAKE3: the Vlad sigil,
 /// the length-prefixed genesis lock, and the 64-octet digest of the commit
 const COMPACT_VLAD_PIN: &str = "872494018180c10642000006000113004cba24ef340002014101a3a6396c906e8f8c99222245332d19c0feb3549d55f001808dcc445307bcb479b27acf027100a5e7fc3e6e66cc85ad2681dddce7d0a1ca9c129c91f5ba8b69e51d0101010d2f70726f6f66732f656e7472790005656e74727901062f656e747279000c7369676e2d6d657373616765080002000300040500050600010e001e406ad4b716fb7238e4341a0d8bfea4f9d8be32c73105571a15a045b3603d64cf8925a86085425159e5c2a3707a26baa96e1df08cad84f661925d1ece3d1c45ef83";
+
+/// The entry-address CID the provenance-log pins of the KAT vlad: the
+/// `CIDv1` whose target codec is the vlad sigil and whose digest is the
+/// 64-octet BLAKE3 digest of the canonical vlad bytes, the rule the
+/// provenance-log entry addresses ride. The provenance-log 9.0.0 KAT
+/// pins the same value from the log side: the genesis entry of the
+/// regenerated KAT carries this CID as its entry address.
+const VLAD_CID_BLAKE3_PIN: &str = "0187241e40553f2c938d407699765cca1badbd448175506450508aac5cec3a31197363501d27fbcff0adb315f7a3151b2c1cb82e2126f3f20744057ac7fd97e454a96374a1";
+
+/// The SHA2-512 entry address of the same rule: the digest codec the
+/// `fips` builds of the provenance-log ride. multi-vlad carries no
+/// `fips` feature, so this pin states the SHA2-512 row of the
+/// entry-address rule over the digest codec the KAT build does serve as
+/// its second allowlist value.
+const VLAD_CID_SHA2_512_PIN: &str = "01872413400452be2ddd14f07b722de7d6fdfab1b6d9550577be7c270bee359b650963ef495b06e46965060ec9fae0300f5417edd975e0bdeb0799a897b336bf2d1d21f062";
 
 /// the ephemeral identity key the genesis ceremony spent: the depth-1
 /// merkle-Lamport tree of the suite both KAT builds carry, minted on
@@ -94,6 +109,84 @@ fn the_pinned_genesis_commit_mints_the_pinned_compact_vlad() {
     let wire: Vec<u8> = vlad.clone().into();
     assert_eq!(hex(&wire), COMPACT_VLAD_PIN, "the compact VLAD pins");
     assert_eq!(Vlad::try_from(&wire[..]).unwrap(), vlad);
+}
+
+/// the pinned KAT vlad carries its entry-address CID under the BLAKE3
+/// digest the provenance-log default build rides
+#[test]
+fn the_pinned_vlad_carries_the_pinned_blake3_cid() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let cid = vlad.cid(Codec::Blake3).unwrap();
+    let wire: Vec<u8> = cid.into();
+    assert_eq!(hex(&wire), VLAD_CID_BLAKE3_PIN, "the BLAKE3 CID pins");
+}
+
+/// the pinned KAT vlad carries the SHA2-512 entry address the fips
+/// builds of the provenance-log rule ride
+#[test]
+fn the_pinned_vlad_carries_the_pinned_sha2_512_cid() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let cid = vlad.cid(Codec::Sha2512).unwrap();
+    let wire: Vec<u8> = cid.into();
+    assert_eq!(hex(&wire), VLAD_CID_SHA2_512_PIN, "the SHA2-512 CID pins");
+}
+
+/// a digest codec outside the commit allowlist rejects the CID
+#[test]
+fn a_digest_codec_outside_the_allowlist_rejects_the_cid() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let err = vlad.cid(Codec::Sha2256).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Vlad(VladError::CommitDigestCodec(Codec::Sha2256))
+        ),
+        "the SHA2-256 digest codec rejects: {err}"
+    );
+}
+
+/// the null vlad names no vlad to address
+#[test]
+fn a_null_vlad_rejects_the_cid() {
+    use multi_trait::Null as _;
+    let err = Vlad::null().cid(Codec::Blake3).unwrap_err();
+    assert!(
+        matches!(err, Error::Vlad(VladError::Null)),
+        "the null vlad rejects: {err}"
+    );
+}
+
+/// the CID round trips through the multiformats bytes whole
+#[test]
+fn the_cid_round_trips_through_the_multiformats_bytes() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let cid = vlad.cid(Codec::Blake3).unwrap();
+    let wire: Vec<u8> = cid.clone().into();
+    let (back, rest) = multi_vlad::Cid::try_decode_from(&wire).unwrap();
+    assert_eq!(back, cid, "the multiformats bytes decode to the CID");
+    assert!(rest.is_empty(), "the CID consumes the wire whole");
+}
+
+/// the CID round trips through the readable `serde_json` form
+#[cfg(feature = "serde")]
+#[test]
+fn the_cid_round_trips_through_the_readable_serde_json() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let cid = vlad.cid(Codec::Blake3).unwrap();
+    let json = serde_json::to_string(&cid).unwrap();
+    let back: multi_vlad::Cid = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, cid, "the readable form decodes to the CID");
+}
+
+/// the CID round trips through the binary postcard form
+#[cfg(feature = "serde")]
+#[test]
+fn the_cid_round_trips_through_the_binary_postcard() {
+    let vlad = Vlad::from_commit(&pinned_commit(), Codec::Blake3).unwrap();
+    let cid = vlad.cid(Codec::Blake3).unwrap();
+    let bytes = postcard::to_allocvec(&cid).unwrap();
+    let back: multi_vlad::Cid = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(back, cid, "the binary form decodes to the CID");
 }
 
 /// the lowercase hex of one byte string
