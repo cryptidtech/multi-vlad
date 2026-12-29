@@ -351,6 +351,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "crunchy"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+
+[[package]]
 name = "crypto-bigint"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -685,16 +691,15 @@ dependencies = [
 
 [[package]]
 name = "frodo-kem-rs"
-version = "0.9.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d03ca37311f71940d8e032105c608da2f4d04c2af239efe5e2c413ddecbee5c0"
+checksum = "0bccc41b4d6ce780f18734fbe8cf0b66f91ab09a5d3b164c45e4c13792e7a981"
 dependencies = [
  "aes",
  "ctutils",
  "hybrid-array",
  "kem",
  "rand_core 0.10.1",
- "serdect",
  "shake",
  "thiserror",
  "zeroize",
@@ -772,6 +777,17 @@ dependencies = [
  "ff 0.14.0",
  "rand_core 0.10.1",
  "subtle",
+]
+
+[[package]]
+name = "half"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
+dependencies = [
+ "cfg-if",
+ "crunchy",
+ "zerocopy",
 ]
 
 [[package]]
@@ -1030,6 +1046,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "multi-cbor"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2424cf7f085545c10b1a26d226c34204a0eadf8e4d166a02592d3f47113adda4"
+dependencies = [
+ "half",
+ "serde",
+]
+
+[[package]]
+name = "multi-cid"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3eb67a4967238f24f0930f46714a836c749436475e478de3ae1b479c6c5e6464"
+dependencies = [
+ "multi-base",
+ "multi-cbor",
+ "multi-codec",
+ "multi-hash",
+ "multi-trait",
+ "multi-util",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "multi-codec"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1045,9 +1087,9 @@ dependencies = [
 
 [[package]]
 name = "multi-hash"
-version = "6.0.0"
+version = "6.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "709fa050d40d1b88df56d5484f26a9ef635f8073b28d397b015d77ad8c56bc47"
+checksum = "c128f57c40673d83d3861f74fa28e4535985c7ea42f01e354d1c97187e003894"
 dependencies = [
  "blake2",
  "blake3",
@@ -1069,9 +1111,9 @@ dependencies = [
 
 [[package]]
 name = "multi-key"
-version = "6.0.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e86a581248e9f274dc0d86b6b439781788caed2e45ebc56db3db96f849110db"
+checksum = "d8e54f6cead22086622c3bb88784eb2e2e084af132e463c015acee5f07ea4435"
 dependencies = [
  "aes-gcm",
  "bcrypt-pbkdf",
@@ -1128,9 +1170,9 @@ dependencies = [
 
 [[package]]
 name = "multi-sig"
-version = "5.0.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a47d947ac87bd76ba4ef025c15fb772bd3d93ab79581409b7ce71175c40e8199"
+checksum = "0fdc763506505c53502ae81552e6413855d3b57510b3c173957a2166588212d4"
 dependencies = [
  "blake2",
  "blake3",
@@ -1155,9 +1197,9 @@ dependencies = [
 
 [[package]]
 name = "multi-trait"
-version = "2.0.0"
+version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93a0052deb1cc49d4c2ae89056e44f32efee5de02a38d416a5a22551bcbabc27"
+checksum = "30142f6ea986329b3f9b2b4ab13f3ac3e4246724fab252030faf653536fa68fb"
 dependencies = [
  "thiserror",
  "unsigned-varint",
@@ -1165,9 +1207,9 @@ dependencies = [
 
 [[package]]
 name = "multi-util"
-version = "4.0.0"
+version = "4.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4fe4a45e00406b889c6f9131702f6e163385a27595d4ed5f3a2a132469e0eb9"
+checksum = "853f0423fb42a3f24099e55dd70d39950e71cc6f012f89600664b9a3eb63815f"
 dependencies = [
  "multi-base",
  "multi-codec",
@@ -1181,6 +1223,7 @@ name = "multi-vlad"
 version = "0.12.0"
 dependencies = [
  "multi-base",
+ "multi-cid",
  "multi-codec",
  "multi-hash",
  "multi-key",
