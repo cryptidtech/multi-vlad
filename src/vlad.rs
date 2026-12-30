@@ -224,8 +224,9 @@ const fn is_merkle_sig_codec(codec: Codec) -> bool {
 }
 
 /// the form rules of one identity commit, which [`Vlad::from_commit`] and
-/// [`Vlad::check_commit`] share: the commit is combined, carries exactly
-/// the `SigData` and `Depth` attributes, and rode leaf 0
+/// [`Vlad::check_commit`] share: the commit is combined, carries no
+/// attribute other than the `SigData` and `Depth` attributes, and rode
+/// leaf 0
 fn check_commit_form(commit: &Multisig) -> Result<(), VladError> {
     if commit.message.is_empty() {
         return Err(VladError::NotCombined);

@@ -29,9 +29,10 @@ producers who mint it), and the container message carries a body behind
 its two header fields, bounded by `MAX_MESSAGE_LEN`. The form rules of
 the identity commit run in `check_commit_form`, which `Vlad::from_commit`
 and `Vlad::check_commit` share: the commit is combined, its attribute
-set carries exactly `SigData` and `Depth`, and a merkle-Lamport
-signature rode leaf 0 and only leaf 0. The decode and the validation
-check structure only, so a consumer calls `check_commit` or `verify`
+set carries no attribute other than `SigData` and `Depth`, and a
+merkle-Lamport signature rode leaf 0 and only leaf 0. The decode and
+the validation check structure only, so a consumer calls `check_commit`
+or `verify`
 before it trusts a VLAD. The `verify` runs
 the same rules first, pins the signature algorithm to the key, and —
 under the `pqc` feature — gates the keys through the allowlist of the
