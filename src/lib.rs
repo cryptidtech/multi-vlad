@@ -103,6 +103,9 @@
 //! - **`multiformats`** (default): The multiformats wire form in
 //!   `serde::multiformats`, including the `EncodeInto` byte conversions and
 //!   `TryDecodeFrom`.
+//! - **`pqc`**: The post-quantum gate: with the profile on, `Vlad::check_commit`,
+//!   `Vlad::verify`, and the builder accept only the merkle-Lamport keys and
+//!   the depth-1 signatures of the 384-bit and 512-bit hash rows.
 //! - **`deprecated`**, **`legacy_chacha20_fallback`**, **`wasm`**: Names the
 //!   shared family CI workflow test step carries. No code of this crate
 //!   gates on them yet.
