@@ -278,6 +278,22 @@ fn test_under_pqc_a_blake3_512_vlad_passes_and_an_ml_dsa_vlad_rejects() {
     let rejected = ms.codec();
     assert_eq!(rejected, signature_codec(&mldsa).unwrap());
 
+    // the wire form stays permissive about the ML-DSA commit too: the
+    // exact decode takes the bytes, and the decoded vlad the wire
+    // returned validates the same way — the wire runs the structural
+    // checks, the commit gate runs at the binding
+    let bytes: Vec<u8> = vlad.clone().into();
+    let decoded = Vlad::try_from(&bytes[..]).unwrap();
+    assert_eq!(decoded, vlad);
+    decoded.validate().unwrap();
+
+    // the binding gates the signature codec of the decoded vlad
+    let err = decoded.check_commit(&ms).unwrap_err();
+    match err {
+        Error::Vlad(VladError::KeyNotAllowed(codec)) => assert_eq!(codec, rejected),
+        other => panic!("expected the allowlist rejection, got {other}"),
+    }
+
     // the VLAD itself validates: the allowlist gates the commit, not
     // the identifier
     vlad.validate().unwrap();

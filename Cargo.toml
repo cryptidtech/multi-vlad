@@ -38,8 +38,8 @@ multiformats = [
   "multi-util/multiformats",
 ]
 # The `pqc` profile of the multi-key and multi-sig families. With the
-# profile on, `Vlad::validate`, `Vlad::verify`, and the builder accept
-# only the merkle-Lamport keys and the depth-1 signatures of the
+# profile on, `Vlad::check_commit`, `Vlad::verify`, and the builder
+# accept only the merkle-Lamport keys and the depth-1 signatures of the
 # 384/512-bit hash rows, and the decode stays permissive.
 pqc = ["multi-cid/pqc", "multi-hash/pqc", "multi-key/pqc", "multi-sig/pqc"]
 # The serde traits of `Vlad`. The feature enables the one wire form, the

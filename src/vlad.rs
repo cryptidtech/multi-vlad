@@ -244,6 +244,13 @@ fn check_commit_form(commit: &Multisig) -> Result<(), VladError> {
 /// and a digest of a codec outside the list rejects at the decode, at
 /// [`Vlad::validate`], at [`commit_digest`], and at the builder, whatever
 /// the multi-hash build serves.
+///
+/// The list is a structural rule, not a trust gate: the decode and the
+/// validation hold a VLAD that carries a digest of one of the five
+/// codecs to be well-formed, and nothing more. [`Vlad::check_commit`]
+/// and [`Vlad::verify`] apply the commit gates — the digest binding, and
+/// under the `pqc` feature the allowlist — and a consumer calls one of
+/// them before it trusts a VLAD.
 pub const COMMIT_DIGEST_CODECS: [Codec; 5] = [
     Codec::Blake3,
     Codec::Shake256,
@@ -564,9 +571,13 @@ impl Vlad {
     /// [`VladError::Null`]. [`Vlad::try_decode_allow_null`] is the
     /// explicit path that keeps the sentinel for the places that mint it.
     ///
-    /// The validation reads the VLAD alone. The commit the digest names
-    /// binds through [`Vlad::check_commit`], and under the `pqc` feature
-    /// that check adds the allowlist over the commit's signature codec.
+    /// The validation reads the VLAD alone and checks structure only: the
+    /// container form, the digest codec, and the digest length. A
+    /// validated VLAD is well-formed, not trusted: the commit the digest
+    /// names binds through [`Vlad::check_commit`], and under the `pqc`
+    /// feature that check adds the allowlist over the commit's signature
+    /// codec. A consumer calls [`Vlad::check_commit`] or [`Vlad::verify`]
+    /// before it trusts a VLAD.
     ///
     /// # Errors
     ///
@@ -586,6 +597,12 @@ impl Vlad {
     /// the structural rules the decode and the validation share: the null
     /// sentinel, the container form, the digest codec, and the digest
     /// length
+    ///
+    /// The rules check structure only, and they are the whole check the
+    /// decode runs. [`Vlad::check_commit`] and [`Vlad::verify`] apply the
+    /// commit gates — the digest binding, and under the `pqc` feature the
+    /// allowlist — and a consumer calls one of them before it trusts a
+    /// VLAD the decode or the validation returned.
     pub(crate) fn check_structure(&self) -> Result<(), VladError> {
         // the null sentinel is not a vlad: the strict decode and the
         // validation reject it, and the allow-null decode is the explicit

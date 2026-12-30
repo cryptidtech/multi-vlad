@@ -18,7 +18,9 @@
 //! null sentinel it rejects, the container form, the digest codec, and
 //! the digest length — and stays permissive about the commit: a VLAD
 //! whose digest names a commit the `pqc` allowlist refuses still decodes,
-//! and `Vlad::check_commit` rejects the commit. The null sentinel rejects
+//! and `Vlad::check_commit` rejects the commit. A consumer calls
+//! `Vlad::check_commit` or `Vlad::verify` before it trusts a decoded
+//! VLAD. The null sentinel rejects
 //! in every strict form and [`multi_trait::TryDecodeFrom`] carries it no
 //! more; `Vlad::try_decode_allow_null` is the explicit path that keeps
 //! the sentinel for the places that mint it.

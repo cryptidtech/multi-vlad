@@ -13,7 +13,7 @@ Report vulnerabilities by email to dwg@linuxprogrammer.org. Do not file public i
 
 ## Scope of This Document
 
-This document describes the security model of the 0.11.0 design of the
+This document describes the security model of the 0.13.0 design of the
 `multi-vlad` crate. A Vlad binds a set of keys to one identity commit,
 and its message is a Multiproof container under the container form
 `multi-proof` 0.6.0 defines: the five-octet header — the
@@ -23,12 +23,16 @@ are the rules of the `multi-proof` `SECURITY.md`; the acceptance rules
 the crate carries of its own are the structural rules the decode and
 the validation share.
 
-The structural rules run on every strict decode and on the validation:
-the null sentinel rejects (`Vlad::try_decode_allow_null` keeps it for
-the producers who mint it), the attribute set of the combined signature
-carries exactly `SigData` and `Depth`, a merkle-Lamport signature rides
-leaf 0 and only leaf 0, and the container message carries a body behind
-its two header fields, bounded by `MAX_MESSAGE_LEN`. The `verify` runs
+The container's structural rules run on every strict decode: the null
+sentinel rejects (`Vlad::try_decode_allow_null` keeps it for the
+producers who mint it), and the container message carries a body behind
+its two header fields, bounded by `MAX_MESSAGE_LEN`. The form rules of
+the identity commit run in `check_commit_form`, which `Vlad::from_commit`
+and `Vlad::check_commit` share: the commit is combined, its attribute
+set carries exactly `SigData` and `Depth`, and a merkle-Lamport
+signature rode leaf 0 and only leaf 0. The decode and the validation
+check structure only, so a consumer calls `check_commit` or `verify`
+before it trusts a VLAD. The `verify` runs
 the same rules first, pins the signature algorithm to the key, and —
 under the `pqc` feature — gates the keys through the allowlist of the
 seven 384/512-bit hash rows. The known-answer tests of the
