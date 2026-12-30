@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-30
+
+The audit-fix release. multi-vlad moves to the new family majors —
+multi-cid 0.9.0 (CID-07/CID-08), multi-key 7.0.0, and multi-sig
+6.0.0 — and VL-07 puts the decode contract in the documentation. No
+call site moves: vlad uses the cid Builder methods that survive
+0.9.0 and calls neither multi-key breaking shape.
+
+### Security
+
+- **VL-07.** The commit-digest list, the validation, and the
+  structural check now document that the decode and the validation
+  check structure only, and that a consumer calls `check_commit` or
+  `verify` before it trusts a VLAD. The wrong statements that
+  `Vlad::validate` applies the pqc gate give way to the check_commit
+  names in the error doc, the README feature table, the manifest
+  comment, and the CI job comment, and the wire-decode test pins the
+  permissive decode with the rejection at the binding under pqc.
+- The shared changes land with the release: X4 (pinned msrv and fuzz
+  toolchains), XC-16 (licenses gate), XC-11 (CI trust model), and
+  XC-13 (the supported table names 0.13.x).
+
+multi-vlad 0.13.0 is source-incompatible with 0.12.0 through the
+family pin raise: update multi-cid, multi-key, multi-sig, and
+multi-vlad together.
+
 ## [0.12.0] - 2026-12-28
 
 The identifier release. A VLAD carries the container message and the
