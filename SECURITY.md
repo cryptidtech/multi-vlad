@@ -52,3 +52,12 @@ and the crate carries its resolved dependency graph in the committed
 `Cargo.lock`: the `cargo audit` and `cargo deny` gates of the CI read
 the advisories of the versions the release actually builds against.
 
+## CI Trust Model
+
+The CI runs on self-hosted runners. Those runners execute code from
+branches of this same repository, so a pushed branch builds on them
+with repository-scoped permissions. The `if:` guards exclude forked
+pull requests: a fork pull request never runs on the self-hosted pool.
+The maintainers accept the remaining same-repository trust risk
+(this records the accepted risk of audit finding XC-11).
+
