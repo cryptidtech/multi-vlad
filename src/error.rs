@@ -146,8 +146,9 @@ pub enum VladError {
     },
     /// The key or signature codec is outside the `pqc` allowlist
     ///
-    /// Under the `pqc` feature, `Vlad::validate`, `Vlad::verify`, and the
-    /// [`crate::Builder`] accept only the merkle-Lamport keys and
+    /// Under the `pqc` feature, [`crate::Vlad::check_commit`],
+    /// [`crate::Vlad::verify`], and the [`crate::Builder`] accept only the
+    /// merkle-Lamport keys and
     /// signatures of depth 1 over the seven 384/512-bit hash rows:
     /// sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512,
     /// and shake256. Any other key codec — the classical schemes, the

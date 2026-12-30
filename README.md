@@ -1,4 +1,4 @@
-| `pqc` | no | The `pqc` profile of the multi-hash, multi-key, and multi-sig families. `Vlad::check_commit`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 commits of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or commit rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |[![](https://img.shields.io/badge/made%20by-Cryptid%20Technologies-gold.svg?style=flat-square)](https://cryptid.tech/)
+[![](https://img.shields.io/badge/made%20by-Cryptid%20Technologies-gold.svg?style=flat-square)](https://cryptid.tech/)
 [![](https://img.shields.io/badge/project-provenance-purple.svg?style=flat-square)](https://github.com/cryptidtech/provenance-specifications/)
 [![](https://img.shields.io/badge/project-multiformats-blue.svg?style=flat-square)](https://github.com/cryptidtech/multiformats/)
 
@@ -54,7 +54,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-vlad = "0.12"
+multi-vlad = "0.13"
 ```
 
 MSRV: Rust 1.99. The crate carries one wire form: the multiformats form. The `serde` feature enables `multiformats`, and the binary serde pass writes the multiformats wire.
@@ -137,7 +137,7 @@ and the seed it came from.
 | `std` | yes | Standard library support, forwarded to the family dependencies. |
 | `serde` | yes | Enables plain serde serialization for `Vlad`. The feature enables `multiformats`. |
 | `multiformats` | yes | The multiformats wire form in `serde::multiformats`: the byte conversions of `Vlad` and `TryDecodeFrom`, and the `Vlad::cid` CID minter. |
-| `pqc` | no | The `pqc` profile of the multi-cid, multi-hash, multi-key, and multi-sig families. `Vlad::validate`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 signatures of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or signature rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |
+| `pqc` | no | The `pqc` profile of the multi-cid, multi-hash, multi-key, and multi-sig families. `Vlad::check_commit`, `Vlad::verify`, and the builder accept only the merkle-Lamport keys and the depth-1 signatures of the seven 384/512-bit hash rows (sha2-384, sha2-512, sha3-384, sha3-512, blake2b-512, blake3-512, shake256); another key or signature rejects with `VladError::KeyNotAllowed`. The decode stays permissive: the wire form runs the structural checks only. |
 | `deprecated` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `legacy_chacha20_fallback` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
 | `wasm` | no | Reserved name of the shared family CI workflow test step; no code gates on it yet. |
